@@ -35,21 +35,26 @@ import {
 } from '../api/task'
 import { AdvancedSettings } from '../components/AdvancedSettings'
 import { ConfirmDialog } from '../components/Modal'
+import { ImageConnectionSettings } from '../components/ImageConnectionSettings'
 import { LlmProviderSettings } from '../components/LlmProviderSettings'
 import { VoicePicker } from '../components/VoicePicker'
 import { EmptyState, LoadingState } from '../components/StatusStates'
 import { EmptyStateCard } from '../components/ui/EmptyStateCard'
 import {
-  AGNES_PRESET,
   normalizeConcurrency,
   normalizeConfig,
   normalizeRetryCount,
   normalizeRetryInterval,
-  restoreAgnesPreset,
   restoreMimoTechnicalPreset,
   validateConfig,
   validateTtsTest,
 } from '../lib/settingsConfig'
+import {
+  imageFormFromResponse,
+  imageKeyReady,
+  imageSettingsPayload,
+  validateImageConfig,
+} from '../lib/imageConnections'
 import {
   buildProviderRefreshPayload,
   chooseProviderModel,
@@ -65,10 +70,9 @@ import { hasUsableVoice, nextPreviewState, normalizeVoiceCatalog, reconcileTtsVo
 import { normalizeMediaUrl } from '../utils/mediaUrl'
 import './delivery-pages.css'
 
-const IMAGE_SIZES = ['auto', '1024x1024', '1536x1024', '1024x1536', '1792x1024', '1024x1792', '1920x1080', '1080x1920']
 const SECTION_LINKS = [
   { id: 'settings-llm', label: '生文模型', icon: MessageSquareText },
-  { id: 'settings-image', label: 'Agnes 生图', icon: Image },
+  { id: 'settings-image', label: '生图模型', icon: Image },
   { id: 'settings-tts', label: '配音模型', icon: Volume2 },
   { id: 'settings-runtime', label: '生成策略', icon: Cpu },
 ]
@@ -82,6 +86,9 @@ export function SettingsPage({ embedded = false, onClose }) {
   const [ttsTestUrl, setTtsTestUrl] = useState('')
   const configRevisionRef = useRef(null)
   const [form, setForm] = useState(() => normalizeConfig())
+  const [savedImage, setSavedImage] = useState(form.image)
+  const [selectedImageId, setSelectedImageId] = useState('')
+  const [imageIssue, setImageIssue] = useState(null)
   const [llmProviders, setLlmProviders] = useState([])
   const [localModels, setLocalModels] = useState([])
   const [accountModels, setAccountModels] = useState([])
@@ -132,6 +139,7 @@ export function SettingsPage({ embedded = false, onClose }) {
       const normalizedConfig = normalizeConfig(config)
       const normalized = {
         ...normalizedConfig,
+        image: imageFormFromResponse(normalizedConfig.image),
         tts: reconcileTtsVoiceConfig(normalizedConfig.tts, normalizedVoices),
       }
       let providers = normalizeProviders(providerResult.data)
@@ -173,6 +181,9 @@ export function SettingsPage({ embedded = false, onClose }) {
         : { ...normalized, llm: { ...normalized.llm, model: initialModel } }
 
       setForm(initialized)
+      setSavedImage(initialized.image)
+      setSelectedImageId(initialized.image.default_connection_id)
+      setImageIssue(null)
       setLlmProviders(providers)
       setLocalModels(initialModels)
       setAccountModels([])
@@ -223,7 +234,10 @@ export function SettingsPage({ embedded = false, onClose }) {
       && isLlmProviderReady(form.llm, selectedLlmProvider)
       && form.llm.model?.trim(),
     )
-    const imageReady = Boolean(form.image.api_url && form.image.api_key && form.image.model)
+    const imageReady = Boolean(
+      form.image.api_url && form.image.model
+      && imageKeyReady(form.image, savedImage.connections.find(entry => entry.id === form.image.default_connection_id))
+    )
     const doubaoEnabled = form.tts.enabled_providers.includes('doubao')
     const mimoEnabled = form.tts.enabled_providers.includes('mimo')
     const doubaoReady = !doubaoEnabled || (form.tts.auth_method === 'api_key'
@@ -232,11 +246,11 @@ export function SettingsPage({ embedded = false, onClose }) {
     const mimoReady = !mimoEnabled || Boolean(form.tts.mimo.base_url && form.tts.mimo.api_key && form.tts.mimo.model && form.tts.mimo.clone_model && form.tts.mimo.default_voice)
     return [
       { label: '生文 API', ready: llmReady, detail: llmReady ? form.llm.model : '配置不完整' },
-      { label: 'Agnes 生图', ready: imageReady, detail: imageReady ? form.image.model : '配置不完整' },
+      { label: '生图模型', ready: imageReady, detail: imageReady ? form.image.model : '配置不完整' },
       { label: '豆包 TTS', ready: doubaoReady, detail: doubaoEnabled ? (doubaoReady ? '已启用' : '配置不完整') : '未启用' },
       { label: 'MiMo TTS', ready: mimoReady, detail: mimoEnabled ? (mimoReady ? '已启用' : '配置不完整') : '未启用' },
     ]
-  }, [form, selectedLlmProvider])
+  }, [form, selectedLlmProvider, savedImage])
 
   const updateSection = (section, key, value) => setForm(current => ({ ...current, [section]: { ...current[section], [key]: value } }))
   const updateTts = (key, value) => setForm(current => ({ ...current, tts: { ...current.tts, [key]: value } }))
@@ -561,23 +575,51 @@ export function SettingsPage({ embedded = false, onClose }) {
     }
   }
 
-  const saveConfig = async () => {
-    const reconciledTts = reconcileTtsVoiceConfig(form.tts, voices)
-    if (!hasUsableVoice(voices, reconciledTts.enabled_providers)) {
-      toast.warning('至少保留一个可用音色')
+  const saveConfig = async (imagesOnly = false) => {
+    const invalid = validateImageConfig(form.image, savedImage)
+    if (invalid) {
+      setSelectedImageId(invalid.id)
+      setImageIssue(invalid.message)
+      if (!imagesOnly) toast.warning(invalid.message)
       return
     }
-    const normalized = normalizeConfig({ ...form, tts: reconciledTts })
-    const issue = validateConfig(normalized, selectedLlmProvider)
-    if (issue) {
-      toast.warning(issue)
-      return
+    const payload = {
+      image: imageSettingsPayload(form.image),
+      revision: configRevisionRef.current,
     }
+    if (!imagesOnly) {
+      const reconciledTts = reconcileTtsVoiceConfig(form.tts, voices)
+      if (!hasUsableVoice(voices, reconciledTts.enabled_providers)) {
+        toast.warning('至少保留一个可用音色')
+        return
+      }
+      const normalized = normalizeConfig({ ...form, tts: reconciledTts })
+      const issue = validateConfig(normalized, selectedLlmProvider)
+      if (issue) {
+        toast.warning(issue)
+        return
+      }
+      payload.llm = normalized.llm
+      payload.tts = normalized.tts
+      payload.generation = normalized.generation
+    }
+    setImageIssue(null)
     setSaving(true)
     try {
-      const saved = await updateConfig({ ...normalized, revision: configRevisionRef.current })
+      const saved = await updateConfig(payload)
       configRevisionRef.current = saved.revision
-      const savedConfig = normalizeConfig(saved || normalized)
+      const image = imageFormFromResponse(saved.image)
+      setSavedImage(image)
+      if (imagesOnly) {
+        setForm(current => ({ ...current, image, revision: saved.revision }))
+        toast.success('生图配置已保存')
+        return
+      }
+      const savedConfig = {
+        ...normalizeConfig(saved),
+        image,
+        image_providers: saved.image_providers || form.image_providers,
+      }
       currentLlmProviderRef.current = savedConfig.llm.provider
       setForm(savedConfig)
       llmDraftsRef.current = {
@@ -589,8 +631,11 @@ export function SettingsPage({ embedded = false, onClose }) {
       }
       toast.success('配置已保存')
     } catch (error) {
-      console.error('保存 API 配置失败', error)
-      toast.error('保存 API 配置失败')
+      const message = error?.response?.status === 409
+        ? '配置已被修改，请重置后再保存。'
+        : error?.response?.data?.detail || '保存 API 配置失败'
+      if (imagesOnly) setImageIssue(message)
+      else toast.error(message)
     } finally {
       setSaving(false)
     }
@@ -652,18 +697,25 @@ export function SettingsPage({ embedded = false, onClose }) {
             />
           </ConfigSection>
 
-          <ConfigSection id="settings-image" icon={Image} title="Agnes 生图" badge="Image" description="真实调用 Agnes Image 2.1 Flash 图片生成接口。">
-            <Field label="服务商 / 模型" wide group><span className="settings-fixed-summary">Agnes / <code>{AGNES_PRESET.model}</code></span></Field>
-            <Field label="API Key"><input type="password" autoComplete="off" value={form.image.api_key} onChange={event => updateSection('image', 'api_key', event.target.value)} placeholder="sk-..." /></Field>
-            <Field label="图片尺寸"><select value={form.image.size} onChange={event => updateSection('image', 'size', event.target.value)}>{IMAGE_SIZES.map(size => <option value={size} key={size}>{size === 'auto' ? '自动匹配画幅' : size}</option>)}</select></Field>
-            <AdvancedSettings
-              title="高级配置"
-              summary={`${form.image.api_url || '未设置 URL'} · ${form.image.model || '未设置模型'}`}
-              onRestore={() => setForm(current => restoreAgnesPreset(current))}
-            >
-              <label><span>API URL</span><input value={form.image.api_url} onChange={event => updateSection('image', 'api_url', event.target.value)} placeholder={AGNES_PRESET.api_url} /></label>
-              <label><span>Model</span><input value={form.image.model} onChange={event => updateSection('image', 'model', event.target.value)} placeholder={AGNES_PRESET.model} /></label>
-            </AdvancedSettings>
+          <ConfigSection id="settings-image" icon={Image} title="生图模型" badge="Image" description="每个连接使用独立的 API Key。点击连接可以编辑，切换编辑对象不会更改默认连接。">
+            <ImageConnectionSettings
+              image={form.image}
+              savedImage={savedImage}
+              providers={form.image_providers}
+              revision={form.revision}
+              saving={saving}
+              issue={imageIssue}
+              selectedId={selectedImageId}
+              onSelect={id => {
+                setSelectedImageId(id)
+                setImageIssue(null)
+              }}
+              onChange={image => {
+                setImageIssue(null)
+                setForm(current => ({ ...current, image }))
+              }}
+              onSave={() => saveConfig(true)}
+            />
           </ConfigSection>
 
           <ConfigSection id="settings-tts" icon={Volume2} title="配音模型" badge="2 Providers" description="豆包与 MiMo 可同时启用；每个项目会保存音色和参数快照。">
@@ -701,14 +753,14 @@ export function SettingsPage({ embedded = false, onClose }) {
           <ConfigSection id="settings-runtime" icon={Cpu} title="生成策略" badge="Runtime" description="并发和重试设置会保存为下个项目的默认值。">
             <Field label="提示词并发" help="范围 1-8，默认 4；每段仍独立生成，过高可能触发模型限流。"><input type="number" min="1" max="8" step="1" value={form.generation.prompt_concurrency} onChange={event => updateSection('generation', 'prompt_concurrency', event.target.value)} onBlur={() => updateSection('generation', 'prompt_concurrency', normalizeConcurrency(form.generation.prompt_concurrency, 4))} /></Field>
             <Field label="配音并发" help="范围 1-8；调高更快，也更容易触发 provider 限流。"><input type="number" min="1" max="8" step="1" value={form.generation.tts_concurrency} onChange={event => updateSection('generation', 'tts_concurrency', event.target.value)} onBlur={() => updateSection('generation', 'tts_concurrency', normalizeConcurrency(form.generation.tts_concurrency))} /></Field>
-            <Field label="生图并发" help="范围 1-8，默认 8；免费账号实测支持 8 路突发，滚动 60 秒最多请求 20 次。"><input type="number" min="1" max="8" step="1" value={form.generation.image_concurrency} onChange={event => updateSection('generation', 'image_concurrency', event.target.value)} onBlur={() => updateSection('generation', 'image_concurrency', normalizeConcurrency(form.generation.image_concurrency, 8))} /></Field>
+            <Field label="生图并发" help="范围 1–8，默认 8。Agnes 每 60 秒最多请求 20 次，其他服务请参照账号限额。"><input type="number" min="1" max="8" step="1" value={form.generation.image_concurrency} onChange={event => updateSection('generation', 'image_concurrency', event.target.value)} onBlur={() => updateSection('generation', 'image_concurrency', normalizeConcurrency(form.generation.image_concurrency, 8))} /></Field>
             <Field label="失败重试" help="失败后额外重试 0-5 次，默认 2；限流时仍优先遵循服务商等待时间。"><input type="number" min="0" max="5" step="1" value={form.generation.retry_count} onChange={event => updateSection('generation', 'retry_count', event.target.value)} onBlur={() => updateSection('generation', 'retry_count', normalizeRetryCount(form.generation.retry_count))} /></Field>
             <Field label="重试间隔" help="基础间隔 1-60 秒，默认 5 秒；普通失败逐次递增，限流时优先遵循服务商等待时间。"><input type="number" min="1" max="60" step="1" value={form.generation.retry_interval_seconds} onChange={event => updateSection('generation', 'retry_interval_seconds', event.target.value)} onBlur={() => updateSection('generation', 'retry_interval_seconds', normalizeRetryInterval(form.generation.retry_interval_seconds))} /></Field>
           </ConfigSection>
         </div>
       </div>
 
-      <footer className="settings-actions"><button className="button button-secondary" type="button" disabled={saving} onClick={loadConfig}><RefreshCw size={16} aria-hidden="true" />重置</button><button className="button button-primary" type="button" disabled={saving} onClick={saveConfig}>{saving ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}{saving ? '保存中...' : '保存配置'}</button></footer>
+      <footer className="settings-actions"><button className="button button-secondary" type="button" disabled={saving} onClick={loadConfig}><RefreshCw size={16} aria-hidden="true" />重置</button><button className="button button-primary" type="button" disabled={saving} onClick={() => saveConfig()}>{saving ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}{saving ? '保存中...' : '保存配置'}</button></footer>
       <ConfirmDialog
         open={Boolean(cloneToDelete)}
         title="删除克隆音色"

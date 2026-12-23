@@ -144,7 +144,7 @@ Unlike a typical one-click generator, InsightCut treats each run as a project th
 7. Preview the project continuously before deciding whether to render a complete MP4.
 8. Export a complete video, a per-segment asset package, or an editable Jianying / CapCut draft.
 9. Save production templates for visuals, voice, subtitles, concurrency, and retry policy.
-10. Configure LiteLLM text providers, Agnes image generation, Doubao TTS, Xiaomi MiMo TTS, and local voice clones.
+10. Configure LiteLLM text providers, multiple image accounts and models, Doubao TTS, Xiaomi MiMo TTS, and local voice clones.
 
 ## Quick start
 
@@ -207,7 +207,7 @@ Open <http://localhost:2001/settings>:
 
 1. Select a LiteLLM text provider and model, then enter the required credentials.
 2. Optionally validate the connection and synchronize models available to the account.
-3. Enter the Agnes image API key and verify the requested image size.
+3. Choose an image provider, enter its API key, and verify the endpoint, model ID and size.
 4. Enable Doubao TTS, MiMo TTS, or both, and select the default provider for new tasks.
 5. Enable and preview voices. For MiMo voice cloning, confirm authorization and upload or record a reference.
 6. Save the configuration and return to the manuscript page.
@@ -222,10 +222,17 @@ LiteLLM manages known text providers with canonical model IDs and keeps OpenAI-c
 
 ### Image generation
 
-- API: OpenAI-compatible <code>images/generations</code>
-- Model: <code>agnes-image-2.1-flash</code>
-- Default concurrency: 8
-- Built-in rolling 20-requests-per-minute throttle and HTTP 429 retry handling
+In **Settings → Image generation**, add a named connection for each account or model. Choose or type a model ID, check the endpoint and size, and enter its API key. Saving image settings independently does not generate an image. The optional trial asks for confirmation and sends one potentially billable request.
+
+- Existing Agnes settings are loaded automatically. Connections sharing an Agnes key share a rolling limit of 20 requests per minute.
+- OpenAI Images and custom synchronous Images endpoints accept a `/v1` base or a full generation URL. Responses may contain a URL or Base64 data.
+- For Alibaba Cloud Qwen-Image, replace `{WorkspaceId}` with your workspace ID and use the Images endpoint for your region.
+- For Doubao Seedream, use an Ark API key and a model or inference endpoint ID available to your account.
+- For Google Gemini, select an image-capable model and keep `{model}` in the native `generateContent` URL.
+
+Save a default connection or select one when creating a project or batch. New projects keep their model and size. Change the connection in the workspace settings to use a different model for future images. Existing images are preserved. Older unbound projects use the default at the start of each run.
+
+Image keys are stored in plaintext in the local `ai-kepu-video-server/data/config.json`. Keep it private and back it up before upgrading. A blank field keeps the stored key. Changing the provider or URL requires a new key or explicit removal. Retries never switch accounts.
 
 ### Voice
 
@@ -275,7 +282,7 @@ From that state you can:
 | Backend | FastAPI, Python 3.11 |
 | Database | Local SQLite |
 | Text | LiteLLM Provider Registry, OpenAI / Anthropic compatibility |
-| Image | Agnes Image 2.1 Flash, OpenAI-compatible Images API |
+| Image | Agnes, OpenAI Images and compatible endpoints, Qwen-Image, Doubao Seedream, Google Gemini |
 | Voice | Doubao TTS, Xiaomi MiMo TTS, MiMo VoiceClone |
 | Video | FFmpeg, imageio-ffmpeg |
 | Drafts | pyJianYingDraft |

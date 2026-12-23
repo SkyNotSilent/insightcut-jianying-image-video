@@ -1,0 +1,8 @@
+.image-connection-trial {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  grid-column: 1/-1; min-width: 0;
+}
+.image-connection-trial small, .image-connection-trial figcaption { font-size: 12px; line-height: 1.5; color: var(--color-ink-muted); overflow-wrap: anywhere; }
+.image-connection-trial figure { width: 100%; margin: 0; }
+.image-connection-trial img { display: block; max-width: 100%; max-height: 300px; border-radius: 8px; margin: 4px 0 8px; }
+.image-connection-trial p { width: 100%; color: var(--color-orange-strong); font-size: 13px; margin: 0; }

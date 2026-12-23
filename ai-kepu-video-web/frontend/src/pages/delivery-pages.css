@@ -1344,6 +1344,10 @@
   .clone-record-actions { justify-content: flex-start; }
 }
 
+@media (max-width: 720px) {
+  .settings-page:not(.is-embedded) .settings-actions { bottom: var(--mobile-navigation-height); }
+}
+
 @media (max-width: 500px) {
   .delivery-heading { display: flex; flex-direction: column; }
   .export-canvas-meta { width: 100%; }

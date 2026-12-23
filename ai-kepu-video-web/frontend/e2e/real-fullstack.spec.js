@@ -8,6 +8,72 @@ async function readBatch(request, batchId) {
   return response.json()
 }
 
+test('image connections keep keys private and pin project models until an explicit change', async ({ page }, testInfo) => {
+  test.setTimeout(90000)
+  const { request } = page
+  const configUrl = `${apiBaseUrl}/config`
+  const previous = await (await request.get(configUrl)).json()
+  const original = previous.image.default_connection_id
+  const key = 'local-only-playwright-image'
+  try {
+    // The isolated e2e_server disables all provider network requests.
+    await request.put(configUrl, { data: { llm: { provider: 'openai', model: 'openai/gpt-4o', api_key: 'local-llm' } } })
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.goto('/settings')
+    const form = page.getByRole('group', { name: '生图连接' })
+    await form.getByRole('button', { name: '新增连接' }).click()
+    for (const provider of ['agnes', 'openai', 'qwen', 'seedream', 'custom', 'gemini']) {
+      await form.getByLabel('生图服务商').selectOption(provider)
+      if (provider !== 'custom') await expect(form.getByLabel('模型名称')).not.toHaveValue('')
+    }
+    await form.getByLabel('连接名称').fill('工作室 Gemini')
+    await form.getByLabel('生图 API Key').fill(key)
+    await form.getByRole('button', { name: '保存生图配置' }).click()
+    await expect(form.getByRole('button', { name: '试生成一张' })).toBeEnabled()
+    await expect(form.getByLabel('生图 API Key')).toHaveValue('')
+    const saved = await (await request.get(configUrl)).json()
+    const other = saved.image.connections.find(item => item.name === '工作室 Gemini')
+    expect(saved.image.default_connection_id).toBe(original)
+    expect(other.has_api_key).toBe(true)
+    expect(JSON.stringify(saved)).not.toContain(key)
+    const captureForm = async path => {
+      await form.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await form.screenshot({ path: testInfo.outputPath(path) })
+    }
+    await page.getByRole('status').filter({ hasText: '生图配置已保存' }).getByLabel('关闭通知').click()
+    await captureForm('image-desktop.png')
+    await page.setViewportSize({ width: 390, height: 844 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    await page.getByRole('button', { name: '保存配置', exact: true }).click({ trial: true, timeout: 3000 })
+    await form.getByRole('button', { name: '保存生图配置' }).click({ trial: true, timeout: 3000 })
+    await page.setViewportSize({ width: 390, height: 1300 })
+    await captureForm('image-phone.png')
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    page.once('dialog', dialog => dialog.accept())
+    await form.getByRole('button', { name: '试生成一张' }).click()
+    await expect(form.getByRole('img', { name: /工作室 Gemini 试生成/ })).toBeVisible()
+    await page.goto('/manuscript')
+    await page.getByLabel('视频文稿', { exact: true }).fill('一艘白帆船正在穿过湖面。')
+    await page.getByLabel('生图连接').selectOption(other.id)
+    await page.getByRole('button', { name: '生成预案', exact: true }).click()
+    await expect(page).toHaveURL(/\/workspace\//)
+    const task = page.url().split('/workspace/')[1]
+    const readTask = async () => (await request.get(`${apiBaseUrl}/tasks/${task}/workspace`)).json()
+    await expect.poll(async () => (await readTask()).generation_options?.image_connection?.id).toBe(other.id)
+    await page.getByRole('tab', { name: '全片设置' }).click()
+    await expect(page.getByLabel('生图连接')).toHaveValue(other.id)
+    await page.getByLabel('生图连接').selectOption(original)
+    await page.getByRole('button', { name: '确认切换生图连接' }).click()
+    await expect.poll(async () => (await readTask()).generation_options.image_connection.id).toBe(original)
+    await page.reload()
+    await page.getByRole('tab', { name: '全片设置' }).click()
+    await expect(page.getByLabel('生图连接')).toHaveValue(original)
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(key)
+  } finally {
+    await request.put(configUrl, { data: { image: previous.image, llm: previous.llm } })
+  }
+})
+
 test('creates a real persisted batch and stops both projects at confirmation', async ({ page }) => {
   const marker = Date.now()
   const first = `全栈测试极光 ${marker}`

@@ -5,6 +5,7 @@ import json
 import os
 import uuid
 from src.utils.file_lock import file_lock
+from src.image_connections import image_snapshot, load_image, normalize_image, resolve_image
 from copy import deepcopy
 from pathlib import Path
 
@@ -175,7 +176,9 @@ class Config:
             return config
 
         config["revision"] = str(overrides.get("revision") or "legacy")
-        for section in ("llm", "image", "tts", "generation"):
+        if isinstance(overrides.get("image"), dict):
+            config["image"] = load_image(config["image"], overrides["image"])
+        for section in ("llm", "tts", "generation"):
             if isinstance(overrides.get(section), dict):
                 config[section].update({
                     key: value
@@ -192,7 +195,9 @@ class Config:
             incoming = config or {}
             if incoming.get("revision") and incoming["revision"] != current.get("revision"):
                 raise ConfigConflict("设置已在其他页面更新，请重新加载后重试")
-            for section in ("llm", "image", "tts", "generation"):
+            if isinstance(incoming.get("image"), dict):
+                current["image"] = normalize_image(incoming["image"], previous=current["image"])
+            for section in ("llm", "tts", "generation"):
                 if isinstance(incoming.get(section), dict):
                     current[section].update({key: value for key, value in incoming[section].items() if value is not None})
             cls._normalize_model_config(current)
@@ -258,6 +263,9 @@ class Config:
     @classmethod
     def _normalize_generation_config(cls, config: dict) -> None:
         generation = config.setdefault("generation", {})
+        # Task image selections must only come from the server-owned connection registry.
+        generation.pop("image_connection", None)
+        generation.pop("image_connection_id", None)
         generation["prompt_concurrency"] = _clamp_int(
             generation.get("prompt_concurrency"), 4, 1, 8
         )
@@ -360,6 +368,7 @@ class Config:
 
     @classmethod
     def _normalize_model_config(cls, config: dict) -> None:
+        config["image"] = normalize_image(config.get("image") or {})
         cls._normalize_llm_config(config)
         cls._normalize_tts_config(config)
         cls._normalize_generation_config(config)
@@ -384,8 +393,15 @@ class Config:
         return cls.load_model_config()["llm"]
 
     @classmethod
-    def image_config(cls) -> dict:
-        return cls.load_model_config()["image"]
+    def image_config(cls, snapshot=None, *, expected_revision=None) -> dict:
+        config = cls.load_model_config()
+        if expected_revision is not None and config["revision"] != expected_revision:
+            raise ConfigConflict("生图设置已更改，请重新加载后重试")
+        return resolve_image(config["image"], snapshot)
+
+    @classmethod
+    def image_snapshot(cls, identifier=None) -> dict:
+        return image_snapshot(cls.load_model_config()["image"], identifier)
 
     @classmethod
     def tts_config(cls) -> dict:

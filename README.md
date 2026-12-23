@@ -154,7 +154,7 @@ https://github.com/user-attachments/assets/e4695fbc-2339-4102-b631-bcf61df63264
 7. 无需先生成 MP4 即可连续预览；需要时再生成完整视频预览，并在导出时复用同一文件。
 8. 导出完整视频、分镜素材包和剪映 / CapCut 草稿，三种交付互不替代。
 9. 使用生产模板保存画面、配音、字幕、并发和重试策略；多个项目运行时可通过全局任务胶囊切换查看。
-10. 在 API 配置页管理 LiteLLM 生文模型、Agnes 生图、豆包 TTS、小米 MiMo TTS 和本地克隆音色。
+10. 在 API 配置页管理 LiteLLM 生文模型、多账号生图连接、豆包 TTS、小米 MiMo TTS 和本地克隆音色。
 
 ## 从零开始使用
 
@@ -213,7 +213,7 @@ npm run dev
 
 1. 在“生文模型”里选择服务商，填写该服务商要求的凭证。
 2. 选择内置模型，或点击“验证并同步”读取当前账号可用的生文模型。
-3. 填写 Agnes 生图 API Key，并检查图片尺寸。
+3. 在「生图模型」里选择服务商，填写 API Key，核对模型名称、地址和图片尺寸。
 4. 启用豆包、MiMo 或两者，选择新任务默认使用的配音 Provider。
 5. 选择开放音色并试听；需要克隆音色时，进入 MiMo 配置完成授权确认和参考音频上传。
 6. 点击“保存配置”。密钥保存在本机配置中，不要把 `data/config.json`、`.env` 或截图中的凭证提交到 Git。
@@ -235,6 +235,22 @@ npm run dev
 5. 如果剪映没有立即显示新草稿，完全退出并重新打开剪映专业版，然后在“本地草稿”中打开项目。
 
 写入后的项目仍然保留独立的图片、配音、字幕、镜头顺序和时长，可以在剪映里继续修改。如果使用“下载草稿 ZIP”，需要先为它创建一个独立项目文件夹，再将 ZIP 内容完整解压到该文件夹并放入剪映草稿根目录。不要在剪映的“导入媒体”中选择 ZIP，那不会被识别为可编辑草稿。
+
+## 生图模型怎么配置
+
+1. 打开[设置页](http://localhost:2001/settings)的「生图模型」，点击「新增连接」，选择服务商并给连接起名。同一家服务商的个人账号、工作账号或不同模型可以各建一条连接。
+2. 选择或输入模型 ID，核对地址和图片尺寸，再填写这条连接的 API Key。点「保存生图配置」可单独保存，无需先配好生文和配音。保存不会发起生成。要验证账号是否有权限，可点「试生成一张」，确认后会向服务商发送一次示例请求，可能产生费用。
+3. 点「设为新项目默认」后记得保存。创建单个项目或批量预案时也可单独选连接。项目保存当时的模型和尺寸，修改默认连接不会改变已创建的任务。要切换，请在工作台的「全片设置 → 图片模型」中确认，已有图片会保留。
+
+| 服务商 | 地址与模型填写提示 |
+| --- | --- |
+| Agnes | 原有配置会自动识别，保留原模型、尺寸和 Key。同一 Key 共用每分钟 20 次的滚动限流。 |
+| OpenAI Images 或自定义 | 填写兼容的 `/v1` 根地址或完整生成地址，模型名按服务商要求填写。支持同步返回图片 URL 或 Base64。 |
+| 阿里云百炼 Qwen-Image | 把预设地址中的 `{WorkspaceId}` 换成自己的工作空间 ID，按账号地域使用 [Images 兼容地址](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)。 |
+| 豆包 Seedream | 使用火山方舟 API Key，填写已开通的模型 ID 或推理接入点 ID。 |
+| Google Gemini | 使用 Gemini API Key 和支持生图的模型。保留原生地址里的 `{model}` 占位符，程序会自动替换。 |
+
+生图 Key 以明文保存在本机 `ai-kepu-video-server/data/config.json`，请妥善保管，升级前可备份旧文件。编辑时留空会沿用原 Key，输入新值可更换。更换服务商或地址后需重新输入 Key 或勾选清除。失败重试不会换账号。旧项目在指定连接前，每轮沿用当时的默认连接。如果原连接被删除或地址已更改，请在项目内重新选择。
 
 ## 生文模型怎么配置
 
@@ -306,7 +322,7 @@ MiMo 通过 OpenAI 兼容的 Chat Completions 形式返回音频，不使用常�
 | 后端 | FastAPI、Python 3.11 |
 | 数据库 | 本地 SQLite |
 | 生文 | LiteLLM Provider Registry，兼容 OpenAI / Anthropic 协议 |
-| 生图 | Agnes Image 2.1 Flash，OpenAI-compatible Images API |
+| 生图 | Agnes、OpenAI Images 及兼容接口、阿里云百炼 Qwen-Image、豆包 Seedream、Google Gemini |
 | 配音 | 豆包 TTS、小米 MiMo TTS、MiMo VoiceClone |
 | 视频 | FFmpeg、imageio-ffmpeg |
 | 剪映草稿 | pyJianYingDraft |

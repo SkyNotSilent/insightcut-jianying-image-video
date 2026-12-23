@@ -44,6 +44,7 @@ from .error_model import (
     normalize_error_metadata,
 )
 from src.config import Config
+from src.image_connections import ImageConfigError, image_snapshot, public_config, resolve_image
 from src.database import mysql_client
 from src.export.asset_package import (
     build_material_package,
@@ -217,6 +218,50 @@ def _normalize_generation_options(value: Optional[dict]) -> dict:
         "retry_count": max(0, min(5, int(value.get("retry_count") if value.get("retry_count") is not None else 2))),
         "retry_interval_seconds": max(1, min(60, int(value.get("retry_interval_seconds") or 5))),
     }
+
+
+def _image_selection(identifier=None):
+    try:
+        return Config.image_snapshot(identifier)
+    except ImageConfigError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+def _template_generation_options(value):
+    options = _normalize_generation_options(value)
+    if (value or {}).get("image_connection_id"):
+        options["image_connection_id"] = _image_selection(value["image_connection_id"])["id"]
+    return options
+
+
+def _new_task_options(value):
+    snapshot = _image_selection((value or {}).get("image_connection_id"))
+    return {**_normalize_generation_options(value), "image_connection": snapshot, "image_connection_id": snapshot["id"]}
+
+
+def _stored_task_options(row):
+    saved = _parse_options_json(row.get("generation_options_json"))
+    snapshot = saved.get("image_connection")
+    options = _normalize_generation_options(saved)
+    if snapshot:
+        options["image_connection"] = snapshot
+        options["image_connection_id"] = snapshot["id"]
+    return options
+
+
+def _updated_task_options(old, changes):
+    # Never accept client-supplied connection details or silently rebind a saved model.
+    changes = changes or {}
+    options = _normalize_generation_options({**old, **changes})
+    snapshot = old.get("image_connection")
+    # An explicit switch sends the ID alone. A full settings round trip includes the old snapshot.
+    round_trip = snapshot and "image_connection" in changes and changes.get("image_connection_id") == snapshot["id"]
+    if "image_connection_id" in changes and not round_trip:
+        snapshot = _image_selection(changes["image_connection_id"])
+    if snapshot:
+        options["image_connection"] = snapshot
+        options["image_connection_id"] = snapshot["id"]
+    return options
 
 
 def _task_subtitle_options(task_row: Optional[dict]) -> dict:
@@ -1634,7 +1679,7 @@ def _export_draft_local(task, segments: List[dict], payload: dict, should_cancel
 @router.get("/config")
 async def get_config():
     """获取模型配置"""
-    return Config.load_model_config()
+    return public_config(Config.load_model_config())
 
 
 def _readiness_item(
@@ -1657,7 +1702,7 @@ def _readiness_item(
     }
 
 
-def _config_readiness(voice_type: Optional[str] = None, phase: str = "full") -> dict:
+def _config_readiness(voice_type: Optional[str] = None, phase: str = "full", image_snapshot=None) -> dict:
     """Return secret-free local readiness for the providers this task will use."""
     config = Config.load_model_config()
     llm = config.get("llm") or {}
@@ -1688,7 +1733,12 @@ def _config_readiness(voice_type: Optional[str] = None, phase: str = "full") -> 
         llm_status = "ready"
         llm_message = "生文和提示词配置已齐全"
 
-    image = config.get("image") or {}
+    try:
+        image = resolve_image(config.get("image") or {}, image_snapshot)
+        image_error = ""
+    except ImageConfigError as error:
+        image = image_snapshot or {}
+        image_error = str(error)
     image_missing = [
         label for field, label in (
             ("api_url", "API URL"),
@@ -1697,6 +1747,8 @@ def _config_readiness(voice_type: Optional[str] = None, phase: str = "full") -> 
         )
         if not str(image.get(field) or "").strip()
     ]
+    if image_error:
+        image_missing = ["生图连接"]
     image_status = "not_ready" if image_missing else "ready"
 
     tts = config.get("tts") or {}
@@ -1758,12 +1810,12 @@ def _config_readiness(voice_type: Optional[str] = None, phase: str = "full") -> 
             "image",
             "图片生成",
             image_status,
-            provider="agnes",
+            provider=image.get("provider"),
             missing=image_missing,
             message=(
                 "生图配置已齐全"
                 if image_status == "ready"
-                else "请先补全 Agnes 生图配置"
+                else image_error or "请先补全所选生图连接的配置"
             ),
         ),
         _readiness_item(
@@ -1793,6 +1845,18 @@ def _config_readiness(voice_type: Optional[str] = None, phase: str = "full") -> 
     }
 
 
+def _asset_readiness(row, health):
+    """A project with finished pictures can still finish audio after its image key is removed."""
+    if health.get("assets_complete"):
+        return {"status": "ready", "can_continue": True, "items": []}
+    snapshot = _stored_task_options(row).get("image_connection")
+    checks = _config_readiness(row.get("voice_type"), "assets", snapshot)
+    needed = {"image": health["missing_images"], "tts": health["missing_audio"]}
+    items = [item for item in checks["items"] if needed[item["key"]]]
+    ready = not any(item["status"] == "not_ready" for item in items)
+    return {"status": "ready" if ready else "not_ready", "can_continue": ready, "items": items}
+
+
 @router.get("/config/readiness")
 async def get_config_readiness(voice_type: Optional[str] = Query(None), phase: str = Query("full", pattern="^(full|planning|assets)$")):
     return _config_readiness(voice_type, phase)
@@ -1803,9 +1867,62 @@ async def update_config(config: dict = Body(...)):
     """更新模型配置"""
     from src.config import ConfigConflict
     try:
-        return await run_io(lambda: Config.save_model_config(config))
+        return public_config(await run_io(lambda: Config.save_model_config(config)))
     except ConfigConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except ImageConfigError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+@router.get("/config/image-connections")
+async def get_image_connections():
+    """Creation and workspace screens need no secrets or endpoints."""
+    image = Config.load_model_config()["image"]
+    return {
+        "default_connection_id": image["default_connection_id"],
+        "connections": [
+            {**image_snapshot(image, c["id"]), "has_api_key": bool(c["api_key"])}
+            for c in image["connections"]
+        ],
+    }
+
+
+def _trial_image(selection, revision):
+    from src.media.image_generator import ImageGenerator
+
+    with tempfile.TemporaryDirectory(prefix="insightcut-image-trial-") as directory:
+        generator = ImageGenerator(directory, {
+            "image_connection": selection, "single_attempt": True, "trial_revision": revision,
+        })
+        try:
+            sample = Path(generator.generate(
+                prompt="A small white sailboat on a quiet blue lake in the morning",
+                style_suffix="clean illustration, warm light", width=1024, height=1024,
+            ))
+        except Exception as error:
+            safe = getattr(error, "safe_error", None) or classify_exception(error, provider=selection["provider"])
+            if safe.code is ErrorCode.CONFLICT:
+                raise HTTPException(409, "生图设置已更改，请重新加载后重试") from None
+            code = {401: 403, 403: 403, 429: 429, 400: 400}.get(safe.http_status, 502)
+            raise HTTPException(code, safe.safe_message) from None
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}[sample.suffix]
+        return Response(sample.read_bytes(), media_type=mime, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/config/test-image")
+async def test_image_config(payload: dict = Body(...)):
+    if payload.get("confirmed") is not True or not payload.get("connection_id"):
+        raise HTTPException(400, "请确认使用已保存的连接试生成一张图片")
+    config = Config.load_model_config()
+    if config["revision"] != payload.get("revision"):
+        raise HTTPException(409, "设置已更改，请重新加载后重试")
+    try:
+        selection = image_snapshot(config["image"], payload["connection_id"])
+        if not resolve_image(config["image"], selection)["api_key"]:
+            raise ImageConfigError("请先保存生图 API Key")
+    except ImageConfigError as error:
+        raise HTTPException(400, str(error)) from None
+    return await run_io(_trial_image, selection, config["revision"], preview=True)
 
 
 @router.post("/config/test-tts")
@@ -2322,7 +2439,7 @@ async def create_production_template(payload: dict = Body(...)):
     values["name"] = name[:80]
     values["ratio"] = normalize_ratio(values.get("ratio") or "16:9")
     values["subtitle_options"] = _normalize_subtitle_options(values.get("subtitle_options"))
-    values["generation_options"] = _normalize_generation_options(values.get("generation_options"))
+    values["generation_options"] = _template_generation_options(values.get("generation_options"))
     created = mysql_client.create_production_template(values)
     if not created:
         raise HTTPException(status_code=500, detail="创建模板失败")
@@ -2342,7 +2459,7 @@ async def update_production_template(template_id: str, payload: dict = Body(...)
     if "subtitle_options" in values:
         values["subtitle_options"] = _normalize_subtitle_options(values["subtitle_options"])
     if "generation_options" in values:
-        values["generation_options"] = _normalize_generation_options(values["generation_options"])
+        values["generation_options"] = _template_generation_options(values["generation_options"])
     updated = mysql_client.update_production_template(template_id, values)
     if not updated:
         raise HTTPException(status_code=404, detail="模板不存在")
@@ -2396,7 +2513,7 @@ async def create_task(request: CreateTaskRequest):
         script_policy=request.script_policy,
         source_draft_id=request.source_draft_id,
         template_id=request.template_id,
-        generation_options=_normalize_generation_options(
+        generation_options=_new_task_options(
             _model_dict(request.generation_options, exclude_none=True)
         ),
         subtitle_options=_normalize_subtitle_options(
@@ -2485,7 +2602,7 @@ async def create_batch(request: CreateBatchRequest):
         ),
         "script_policy": "verbatim" if request.input_mode == "script" else "rewrite",
         "template_id": request.template_id,
-        "generation_options": _normalize_generation_options(
+        "generation_options": _new_task_options(
             _model_dict(request.generation_options, exclude_none=True)
         ),
         "subtitle_options": _normalize_subtitle_options(
@@ -2586,6 +2703,7 @@ async def create_task_from_images(
         voice_type=canonical_voice,
         ratio=normalize_ratio(ratio),
         tts_options=option_snapshot,
+        generation_options={"image_connection": _image_selection()},
     )
 
     try:
@@ -3303,9 +3421,7 @@ def _get_task_workspace_sync(task_id, request):
     subtitle_options = _normalize_subtitle_options(
         _parse_options_json(task_row.get("subtitle_options_json"))
     )
-    generation_options = _normalize_generation_options(
-        _parse_options_json(task_row.get("generation_options_json"))
-    )
+    generation_options = _stored_task_options(task_row)
 
     real_duration = sum(
         float(segment.get("duration") or 0)
@@ -3476,15 +3592,11 @@ async def update_task_workspace_settings(task_id: str, payload: dict = Body(...)
     old_subtitle_options = _normalize_subtitle_options(
         _parse_options_json(task_row.get("subtitle_options_json"))
     )
-    old_generation_options = _normalize_generation_options(
-        _parse_options_json(task_row.get("generation_options_json"))
-    )
+    old_generation_options = _stored_task_options(task_row)
     subtitle_options = _normalize_subtitle_options(
         payload.get("subtitle_options") or old_subtitle_options
     )
-    generation_options = _normalize_generation_options(
-        payload.get("generation_options") or old_generation_options
-    )
+    generation_options = _updated_task_options(old_generation_options, payload.get("generation_options"))
     voice_confirmed = (
         bool(payload.get("voice_confirmed"))
         if "voice_confirmed" in payload
@@ -3595,7 +3707,7 @@ async def generate_task_workspace_assets(task_id: str, response: Response, paylo
     snapshot_key = payload.get("snapshot_key") or ""
     if snapshot_key != _plan_fingerprint(task_row, segments):
         raise HTTPException(status_code=409, detail="预案已发生变化，请确认最新内容后再生成")
-    readiness = _config_readiness(task_row.get("voice_type"), "assets")
+    readiness = _asset_readiness(task_row, _workspace_health(task_row, segments))
     if readiness["status"] == "not_ready":
         raise HTTPException(status_code=409, detail={"code": "config_not_ready", "message": "图片或配音配置不完整，预案已保留", "items": readiness["items"]})
     outcome = task_executor.continue_task(task_id)
@@ -5433,14 +5545,15 @@ def _batch_video_summary(batch):
             item['unavailable_reason']='视频已完成' if flow['state']=='completed' else '已加入成片生产'
         elif task_runtime.is_running(tid):item['unavailable_reason']='项目正在生成'
         elif segments and row.get('status') != 'deleting' and all(s.get('image_prompt') and s.get('prompt_status') not in ('failed','processing') for s in segments):
-            if _workspace_health(row, segments)['assets_complete']:
+            health = _workspace_health(row, segments)
+            if health['assets_complete']:
                 item['can_produce'] = True
                 item['unavailable_reason'] = None
             else:
-                ready=_config_readiness(row.get('voice_type'),'assets')
+                ready = _asset_readiness(row, health)
                 item['can_produce']=ready['status']!='not_ready'
                 item['unavailable_reason']=None if item['can_produce'] else '图片或配音配置不完整'
-                if item['can_produce']:
+                if item['can_produce'] and health['missing_audio']:
                     try: _resolve_new_task_voice(row.get('voice_type'))
                     except HTTPException as error:
                         item['can_produce'] = False

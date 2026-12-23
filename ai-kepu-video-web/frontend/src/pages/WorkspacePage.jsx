@@ -756,6 +756,7 @@ export function WorkspacePage() {
         const next = {
           ...current,
           ...patch,
+          ...(result.generation_options && { generation_options: result.generation_options }),
           plan_version: result.plan_version,
           snapshot_key: result.snapshot_key,
         }
@@ -1328,6 +1329,7 @@ export function WorkspacePage() {
         voiceReady={voiceReady}
         visualStyles={visualStyles}
         onSaveSettings={saveWorkspaceSettings}
+        isSettingsOverlay={isSettingsOverlay}
         ratioOptions={ratioOptions}
         runtimeConfig={runtimeConfig}
         setRuntimeConfig={setRuntimeConfig}

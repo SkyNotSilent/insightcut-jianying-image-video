@@ -93,6 +93,25 @@ export function deleteVoiceClone(cloneId) {
   })
 }
 
+export function getImageConnections() {
+  return request({
+    url: '/ai/native/video/kepu/config/image-connections',
+    method: 'get',
+    suppressToast: true,
+  })
+}
+
+export function trialImageConnection(connectionId, revision) {
+  return request({
+    url: '/ai/native/video/kepu/config/test-image',
+    method: 'post',
+    data: { connection_id: connectionId, revision, confirmed: true },
+    timeout: 240000,
+    responseType: 'blob',
+    suppressToast: true,
+  })
+}
+
 export function getConfig() {
   return request({
     url: '/ai/native/video/kepu/config',

@@ -47,6 +47,7 @@ class SubtitleOptions(BaseModel):
 class GenerationOptions(BaseModel):
     """任务级生成策略；只影响后续生成操作。"""
 
+    image_connection_id: Optional[str] = Field(None, min_length=1, max_length=64)
     prompt_concurrency: int = Field(4, ge=1, le=8)
     image_concurrency: int = Field(8, ge=1, le=8)
     retry_count: int = Field(2, ge=0, le=5)

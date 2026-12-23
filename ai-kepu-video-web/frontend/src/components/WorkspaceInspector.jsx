@@ -23,6 +23,7 @@ import { createProductionTemplate, getAssetLibrary, listProductionTemplates, sel
 import { SPEED_LEVEL_OPTIONS, doubaoSpeedRatio, resolveSegmentVoiceSettings } from '../lib/voiceCatalog'
 import { secondsToLabel, segmentDuration } from '../pages/previewUtils'
 import { VoicePicker } from './VoicePicker'
+import { ProjectImageConnection } from './ImageConnectionSelect'
 import { SegmentFailureList } from './SegmentFailureList'
 import { AssetHistory } from './ui/AssetHistory'
 import { Tooltip } from './ui/Tooltip'
@@ -69,6 +70,7 @@ export function WorkspaceInspector({
   voiceReady,
   visualStyles,
   onSaveSettings,
+  isSettingsOverlay,
   ratioOptions,
   runtimeConfig,
   setRuntimeConfig,
@@ -260,6 +262,8 @@ export function WorkspaceInspector({
       {activeTab === 'project' ? <div className="workspace-project-library-note"><Subtitles size={15} /><span>字幕仍由当前分镜文案统一生成，不会被跨分镜素材覆盖。</span></div> : null}
     </div> : <div ref={settingsScrollRef} id="workspace-settings-panel" className="workspace-settings-panel" role="tabpanel" aria-labelledby="workspace-settings-tab" onScroll={onSettingsScroll}>
       <header><div><span>全片设置</span><h2>画面与配音</h2></div><button type="button" aria-label="收起设置" onClick={onClose}><PanelRightClose size={18} /></button></header>
+      <ProjectImageConnection key={taskId} selection={workspace.generation_options?.image_connection}
+        disabled={Boolean(busyAction) || !editable} onSave={onSaveSettings} refreshKey={isSettingsOverlay} />
       <section className="workspace-setting-section workspace-template-apply"><div className="workspace-setting-heading"><strong>预案模板</strong><span>应用前会展示真实影响范围，不会自动重新生成</span></div><div><select value={templateChoice} onChange={event => setTemplateChoice(event.target.value)}><option value="">选择已保存模板</option>{templates.map(template => <option key={template.template_id} value={template.template_id}>{template.name}{template.is_default ? ' · 默认' : ''}</option>)}</select><button type="button" className="button button-secondary" disabled={!templateChoice || busyAction === 'settings'} onClick={applyTemplate}>应用</button></div></section>
       <section className="workspace-setting-section"><div className="workspace-setting-heading"><strong>配音音色</strong><span>试听与最终配音使用同一组语速参数</span></div><VoicePicker voices={voices} value={selectedVoice} ttsOptions={ttsOptions} onChange={onVoiceChange} onOptionsChange={onTtsOptionsChange} onPreview={onVoicePreview} playingVoice={voicePreviewState.playingVoice} previewLoading={voicePreviewState.loading} previewError={voicePreviewState.error} disabled={!editable} compact /></section>
       <button type="button" className="button button-primary workspace-confirm-voice" disabled={!selectedVoice || Boolean(busyAction) || !editable} onClick={onConfirmVoice}>{busyAction ? '正在验证并保存…' : !editable ? '预案生成完成后确认音色' : voiceReady ? '更新全片音色' : '确认音色并返回预案'}</button>

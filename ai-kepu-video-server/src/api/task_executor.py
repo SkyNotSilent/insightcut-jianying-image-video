@@ -167,6 +167,12 @@ def _safe_failure(error: BaseException, provider: Optional[str] = None) -> SafeE
     safe = classify_exception(error, provider=provider)
     if safe.code is ErrorCode.UNKNOWN and provider in {
         "llm",
+        "image",
+        "gemini",
+        "openai",
+        "seedream",
+        "qwen",
+        "custom",
         "agnes",
         "tts",
         "doubao",
@@ -1376,7 +1382,7 @@ class TaskExecutor:
                     except Exception as error:
                         safe = _safe_failure(
                             error,
-                            "agnes" if asset_type == "image" else "tts",
+                            getattr(pipeline.image_generator, "provider", "image") if asset_type == "image" else "tts",
                         )
                         target["status"] = "failed"
                         target["error"] = safe.safe_message
@@ -2241,7 +2247,7 @@ class TaskExecutor:
                 except TaskCancelled:
                     raise
                 except Exception as e:
-                    safe = _safe_failure(e, provider="agnes")
+                    safe = _safe_failure(e, provider=getattr(pipeline.image_generator, "provider", "image"))
                     logger.error(
                         "[%s] 图片生成失败 [片段 %s]: %s",
                         task_id,
