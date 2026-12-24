@@ -22,7 +22,7 @@ If npm 10's Arborist crashes with `Cannot read properties of null (reading 'edge
 npx -y npm@11 audit fix --package-lock-only
 ```
 
-Inspect the resulting lock diff. Do not use `--force` or change the audit threshold. The current lock retains five moderate findings in the ESLint/minimatch dependency chain ([GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)). npm's proposed forced remedy downgrades ESLint to 4, which is incompatible with this project's configuration. Keep these findings visible and reassess a supported upstream fix; passing the existing high-severity gate does not mean zero vulnerabilities.
+Inspect the resulting lock diff. Do not use `--force` or change the audit threshold. At the November repair, the lock retained five moderate findings in the ESLint/minimatch dependency chain ([GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)); a supported upstream update now resolves that chain without a forced ESLint downgrade.
 
 From `ai-kepu-video-server`, regenerate the universal Python 3.11 lock with hashes and targeted upgrades:
 
@@ -32,7 +32,7 @@ uv pip compile requirements-dev.txt --python-version 3.11 --universal \
   --upgrade-package aiohttp --upgrade-package certifi \
   --upgrade-package filelock --upgrade-package 'multidict>=6.9.1,<7' \
   --upgrade-package pillow --upgrade-package urllib3 \
-  --upgrade-package 'litellm>=1.100.4,<1.101' \
+  --upgrade-package 'litellm>=1.101.6,<1.102' \
   --upgrade-package 'msgpack>=1.2.3,<1.3'
 python -m pip install --require-hashes -r requirements-dev.lock
 python -m pip check
@@ -50,3 +50,18 @@ When tools are missing or broken, APT uses an isolated temporary source list poi
 The four offline behavior tests in `scripts/test_ci_media_tools.py` cover already-working tools, installation sources/bounds, APT failure, and broken tools after installation. Real CI validates the Linux execution path; local mocked tests do not prove mirror availability.
 
 The weekly CI cron and weekly Dependabot schedules remain enabled. Both security audits and all browser/media checks remain required; no vulnerability ignore list or `continue-on-error` was added.
+
+## 2026-12-24 follow-up audit
+
+A new audit of the November lock reported nine npm findings (four moderate, three high, two critical) and 32 Python findings across filelock, LiteLLM, and Pillow. Updating the npm lock within the existing declared ranges now reports **zero npm vulnerabilities** with `npm audit --package-lock-only --audit-level=high`. Published fixes include axios 1.23.0, react-router 7.18.8, Vite 8.4.6, ESLint 10.17.0, parse5 8.1.1, and their compatible transitive dependencies. The package manifest and workflows are unchanged.
+
+The targeted Python follow-up updates only filelock 4.2.6 → 4.3.3 and LiteLLM 1.100.5 → 1.101.6. The direct requirements now specify filelock 4.3.0 and LiteLLM 1.101.6 as the minimum versions. LiteLLM 1.101.0 fixes the newly reported CVE-2026-89032 but is itself affected by CVE-2026-114612. PyPI lists neither advisory against the supported 1.101.6 patch, which is not withdrawn. The following command targets only those two packages.
+
+```sh
+uv pip compile requirements-dev.txt --python-version 3.11 --universal \
+  --generate-hashes --output-file requirements-dev.lock \
+  --upgrade-package 'filelock>=4.3.0,<4.4' \
+  --upgrade-package 'litellm>=1.101.6,<1.102'
+```
+
+`pip-audit` exits with status 1 for **CVE-2026-137940** in Pillow 13.0.0. The [Pillow maintainers](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) identify 13.1.0 as the fixed version. [PyPI](https://pypi.org/project/pillow/#history) had no installable 13.1.0 release on December 24. The audit remains mandatory. When a fixed version is published, raise the requirement, regenerate the hashed lock, and rerun both the audit and media tests before merging.

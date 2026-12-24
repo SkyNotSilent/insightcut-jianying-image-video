@@ -518,9 +518,9 @@ fastuuid==0.14.0 \
     --hash=sha256:f54d5b36c56a2d5e1a31e73b950b28a0d83eb0c37b91d10408875a5a29494bad \
     --hash=sha256:f74631b8322d2780ebcf2d2d75d58045c3e9378625ec51865fe0b5620800c39d
     # via litellm
-filelock==4.2.6 \
-    --hash=sha256:ee7af8ede36dcaf12e1016d9f7c3a63ecd5497d46f85dab21b8c779b8f944e97 \
-    --hash=sha256:fd7d4fca497bf3e3d0945a13261f8e684f2aef12ce7cf76aef26e13bf7388b88
+filelock==4.3.3 \
+    --hash=sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f \
+    --hash=sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3
     # via
     #   -r requirements.txt
     #   cachecontrol
@@ -893,15 +893,15 @@ license-expression==30.4.4 \
     --hash=sha256:421788fdcadb41f049d2dc934ce666626265aeccefddd25e162a26f23bcbf8a4 \
     --hash=sha256:73448f0aacd8d0808895bdc4b2c8e01a8d67646e4188f887375398c761f340fd
     # via cyclonedx-python-lib
-litellm==1.100.5 \
-    --hash=sha256:0d449ac20cbea8ddf0866a518352b08802d15a1e423e80df7a9a4bb60a46fdda \
-    --hash=sha256:4fcf7295d658405c93887cdf08f68932b5cfedd295116804385df3a24bbdac8e \
-    --hash=sha256:5511a6af70b009754e8fafc2f8ae134667d90cb10def5f7bcb10c656c602ec77 \
-    --hash=sha256:57dd977b82f182f7f821f90d3bf87a48b8469f2269cbe489857983524dadeee4 \
-    --hash=sha256:5e05b6b6046311e61a099eb9f2e018a33f11c15fb9b4822a9d30e35151a76bae \
-    --hash=sha256:8197c2bff14d9ba99314dd52fb45654e9b6b5c83ed9923fce000fa42d32d2bf1 \
-    --hash=sha256:ab7751c339803b58ae05ddaa8a212872c221fe10d0a2547637d3285ded51c2a0 \
-    --hash=sha256:dd41ce5d99c42ca3bd6cb5748e6a76de37d1673206f461ef2dfabb5d3129c040
+litellm==1.101.6 \
+    --hash=sha256:07de87d90dffe849a2dabf8cf69d473f4b59289101849f526b5f4ec03468750d \
+    --hash=sha256:1e47d70b85553eb77099403cfc0092dcdc1816659c4b58b56944c0af251ee45a \
+    --hash=sha256:2647a56929198b56b6af9a589c8a99c4ddf1d3b750f1c667eeda3f4c6554dc6b \
+    --hash=sha256:29f7f778dc787489ec2219df9967b7b1095e392c4225a278cdefe682ab63d221 \
+    --hash=sha256:4e6d8e5a46b406917624e16bfa1eafc1520dae5fb6fd116fdc0a5bc789340bbf \
+    --hash=sha256:99043b0bfbc34a0aefb0608d69104b994d2e2451959eee80f993cab3f15e4de6 \
+    --hash=sha256:a010be4f79c1ba0af132deb138d8bcb78929d66306aa99831435c6493ceee575 \
+    --hash=sha256:d4868b8f35eaefe66251c9629b2b84d5f156568d34093ab0424157b1c629addd
     # via -r requirements.txt
 markdown-it-py==4.2.0 \
     --hash=sha256:04a21681d6fbb623de53f6f364d352309d4094dd4194040a10fd51833e418d49 \
