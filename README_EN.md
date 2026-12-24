@@ -206,8 +206,8 @@ Open <http://localhost:2001>. The frontend connects to <code>http://localhost:20
 Open <http://localhost:2001/settings>:
 
 1. Select a LiteLLM text provider and model, then enter the required credentials.
-2. Optionally validate the connection and synchronize models available to the account.
-3. Choose an image provider, enter its API key, and verify the endpoint, model ID and size.
+2. Fetch account models if the provider offers a directory. Save the text settings independently.
+3. Choose an image provider, enter its endpoint and API key, then fetch or type a model ID and check the image size.
 4. Enable Doubao TTS, MiMo TTS, or both, and select the default provider for new tasks.
 5. Enable and preview voices. For MiMo voice cloning, confirm authorization and upload or record a reference.
 6. Save the configuration and return to the manuscript page.
@@ -218,11 +218,15 @@ Credentials remain in local configuration. Never commit <code>.env</code>, <code
 
 ### Text generation
 
-LiteLLM manages known text providers with canonical model IDs and keeps OpenAI-compatible and Anthropic-compatible custom endpoints available under advanced settings.
+[Text settings](http://localhost:2001/settings#settings-llm) lists Zhipu GLM, OpenAI, Anthropic, Kimi, Xiaomi MiMo, MiniMax and DeepSeek first. Search by brand, alias or ID to find other LiteLLM providers. Choose the region or billing plan before entering a key. Switching sites clears the key. Select a recommended model or fetch the account directory where available. Save text settings without completing the image and voice sections.
+
+For a custom gateway, choose **OpenAI compatible** or **Anthropic compatible**, then enter the base URL, key and original model ID. OpenAI bases usually end in `/v1`. Enter the Anthropic base without the `/v1/messages` suffix. Each protocol keeps a separate draft while the page is open. Only the selected configuration is saved.
 
 ### Image generation
 
-In **Settings → Image generation**, add a named connection for each account or model. Choose or type a model ID, check the endpoint and size, and enter its API key. Saving image settings independently does not generate an image. The optional trial asks for confirmation and sends one potentially billable request.
+In [Image settings](http://localhost:2001/settings#settings-image), add a named connection for each account or model. Enter the endpoint and key, click **拉取模型** (Fetch models), choose a model and size, then save the image settings. Fetching works before saving and does not generate an image.
+
+Some channels provide only model names. The picker uses known image families and output metadata to filter results and groups unclassified models separately. Use a preset or enter an ID manually if the directory is unavailable. Listing a model does not guarantee account access. The optional trial asks for confirmation and sends one potentially billable request.
 
 - Existing Agnes settings are loaded automatically. Connections sharing an Agnes key share a rolling limit of 20 requests per minute.
 - OpenAI Images and custom synchronous Images endpoints accept a `/v1` base or a full generation URL. Responses may contain a URL or Base64 data.

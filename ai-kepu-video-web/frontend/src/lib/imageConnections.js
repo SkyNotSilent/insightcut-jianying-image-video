@@ -63,18 +63,24 @@ export function imageKeyReady(entry, original) {
   )
 }
 
+export function validateImageAddress(value) {
+  const address = value.trim()
+  if (address.includes('{WorkspaceId}')) return '请把地址中的 {WorkspaceId} 替换为百炼工作空间 ID'
+  if (!URL.canParse(address)) return '请输入完整的生图 API 地址'
+  const url = new URL(address)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(address)) {
+    return '请使用不含账号、密码、查询参数或片段的 HTTP 或 HTTPS 地址'
+  }
+  return ''
+}
+
 export function validateImageConfig(image, savedImage) {
   for (const entry of image.connections) {
     const error = message => ({ id: entry.id, message })
     if (!entry.name.trim()) return error('请输入连接名称')
     if (!entry.model.trim()) return error('请输入生图模型名称')
-    const address = entry.api_url.trim()
-    if (address.includes('{WorkspaceId}')) return error('请把地址中的 {WorkspaceId} 替换为百炼工作空间 ID')
-    if (!URL.canParse(address)) return error('请输入完整的生图 API 地址')
-    const url = new URL(address)
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(address)) {
-      return error('请使用不含账号、密码、查询参数或片段的 HTTP 或 HTTPS 地址')
-    }
+    const addressError = validateImageAddress(entry.api_url)
+    if (addressError) return error(addressError)
     const original = savedImage?.connections.find(item => item.id === entry.id)
     if (changedImageEndpoint(entry, original) && !entry.clear_api_key && !entry.api_key?.trim()) {
       return error('服务商或地址已更改，请重新输入 API Key 或勾选清除原 Key')

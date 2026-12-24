@@ -3,9 +3,10 @@ import { render, screen, waitFor, within, fireEvent } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import { SettingsPage } from './SettingsPage'
-import { getConfig, trialImageConnection, updateConfig } from '../api/task'
+import { fetchImageModels, getConfig, trialImageConnection, updateConfig } from '../api/task'
 
 vi.mock('../api/task', () => ({
+  fetchImageModels: vi.fn(),
   getConfig: vi.fn(),
   getLlmProviders: async () => ({ providers: [] }),
   getLlmProviderModels: async () => ({ models: [] }),
@@ -212,4 +213,90 @@ describe('生图连接设置', () => {
     expect(payload.image.connections[0].has_api_key).toBeUndefined()
     expect(payload.image.api_key).toBeUndefined()
   })
+})
+
+describe('生图模型目录', () => {
+  const result = {
+    models: [{ id: 'vendor/image-v2', label: 'Image V2' }],
+    unverified_models: [{ id: 'private-deployment', label: 'Private Deployment' }],
+    truncated: true,
+  }
+
+  it('pulls from an unsaved channel before a model is entered and lets the user choose', async () => {
+    fetchImageModels.mockResolvedValueOnce(result)
+    const { form, user } = await openSettings()
+    await user.click(form.getByRole('button', { name: '新增连接' }))
+    change(form.getByLabelText('生图服务商'), 'custom')
+    const pull = form.getByRole('button', { name: '拉取模型' })
+    expect(pull).toBeDisabled()
+    change(form.getByLabelText('API 地址'), 'https://gateway.test/v1')
+    change(form.getByLabelText('生图 API Key'), 'draft-test')
+    await user.click(pull)
+    expect(fetchImageModels.mock.calls[0][0]).toEqual({
+      connection_id: expect.any(String), provider: 'custom',
+      api_url: 'https://gateway.test/v1', api_key: 'draft-test', revision: 'v1',
+    })
+    const picker = form.getByRole('combobox', { name: '模型名称' })
+    expect(picker).toHaveValue('')
+    expect(form.getByText(/部分/)).toBeVisible()
+    expect(form.getByRole('group', { name: /未标注/ })).toHaveTextContent('Private Deployment')
+    await user.click(form.getByRole('option', { name: /Image V2/ }))
+    expect(picker).toHaveValue('vendor/image-v2')
+    expect(updateConfig).not.toHaveBeenCalled()
+    expect(trialImageConnection).not.toHaveBeenCalled()
+    await user.click(form.getByRole('button', { name: '保存生图配置' }))
+    expect(updateConfig.mock.calls[0][0].image.connections[1].model).toBe('vendor/image-v2')
+  })
+
+  it('references saved keys by revision and drops requests when the key or address changes', async () => {
+    let finish
+    fetchImageModels.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { form, user } = await openSettings()
+    const pull = form.getByRole('button', { name: '拉取模型' })
+    await user.click(pull)
+    const [payload, signal] = fetchImageModels.mock.calls[0]
+    expect(payload).toEqual({
+      connection_id: agnes.id, revision: 'v1', provider: 'agnes', api_url: agnes.api_url,
+    })
+    expect(pull).toBeDisabled()
+    change(form.getByLabelText('生图 API Key'), 'other-account')
+    expect(signal.aborted).toBe(true)
+    finish(result)
+    await user.click(form.getByLabelText('模型名称'))
+    expect(form.queryByText('Image V2')).not.toBeInTheDocument()
+    change(form.getByLabelText('API 地址'), 'https://another.test')
+    expect(pull).toBeDisabled()
+    change(form.getByLabelText('生图 API Key'), 'another-key')
+    expect(pull).toBeEnabled()
+    await user.click(form.getByLabelText('保存时清除原 Key'))
+    expect(pull).toBeDisabled()
+  })
+
+  it('keeps the last choices and manual entry when a provider fails and never echoes upstream details', async () => {
+    fetchImageModels.mockResolvedValueOnce(result)
+      .mockRejectedValueOnce({ response: { status: 404, data: { detail: 'secret-data' } } })
+    const { form, user } = await openSettings()
+    const pull = form.getByRole('button', { name: '拉取模型' })
+    await user.click(pull)
+    await user.keyboard('{Escape}')
+    await user.click(pull)
+    expect(await form.findByRole('alert')).toHaveTextContent(/手动/)
+    expect(form.queryByText(/secret-data/)).not.toBeInTheDocument()
+    const picker = form.getByLabelText('模型名称')
+    expect(picker).toHaveValue(agnes.model)
+    await user.click(picker)
+    expect(form.getByRole('option', { name: /Image V2/ })).toBeVisible()
+    change(picker, 'manual-v3')
+    await user.tab()
+    expect(picker).toHaveValue('manual-v3')
+  })
+})
+
+it('keeps an unlisted legacy image provider editable if its preset is unavailable', async () => {
+  const { form } = await openSettings({
+    ...initial, image: { ...initial.image, connections: [{ ...agnes, provider: 'old-channel' }] },
+  })
+  const model = form.getByLabelText('模型名称')
+  change(model, 'handwritten')
+  expect(model).toHaveValue('handwritten')
 })

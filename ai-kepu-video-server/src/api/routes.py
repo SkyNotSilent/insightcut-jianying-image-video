@@ -1865,12 +1865,12 @@ async def get_config_readiness(voice_type: Optional[str] = Query(None), phase: s
 @router.put("/config")
 async def update_config(config: dict = Body(...)):
     """更新模型配置"""
-    from src.config import ConfigConflict
+    from src.config import ConfigConflict, LlmConfigError
     try:
         return public_config(await run_io(lambda: Config.save_model_config(config)))
     except ConfigConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except ImageConfigError as error:
+    except (ImageConfigError, LlmConfigError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
 
 
@@ -1885,6 +1885,19 @@ async def get_image_connections():
             for c in image["connections"]
         ],
     }
+
+
+@router.post("/config/image-models")
+async def fetch_image_models(payload: dict = Body(...)):
+    """Query a saved or draft connection without saving or generating an image."""
+    from src.media.image_models import discover_image_models
+
+    result, failure = await run_io(discover_image_models, payload)
+    payload = None
+    if failure:
+        status, message = failure
+        raise HTTPException(status, message) from None
+    return result
 
 
 def _trial_image(selection, revision):
@@ -1976,7 +1989,7 @@ async def fetch_config_models(config: dict = Body(...)):
     error_status = None
     error_detail = None
     try:
-        result = refresh_provider_models("custom", config)
+        result = await run_io(refresh_provider_models, "custom", config)
     except ProviderModelSyncError as exc:
         error_status = exc.status_code
         error_detail = exc.public_message
@@ -2020,7 +2033,7 @@ async def refresh_llm_provider_models(
     error_status = None
     error_detail = None
     try:
-        result = refresh_provider_models(provider_id, payload)
+        result = await run_io(refresh_provider_models, provider_id, payload)
     except ProviderModelSyncError as exc:
         error_status = exc.status_code
         error_detail = exc.public_message

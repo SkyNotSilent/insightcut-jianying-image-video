@@ -1,6 +1,8 @@
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { Check, Plus, Save, Trash2 } from 'lucide-react'
 import { ConfirmDialog } from './Modal'
+import { ImageModelPicker } from './ImageModelPicker'
+import { ProviderIcon } from './ProviderIcon'
 import { ImageConnectionTrial } from './ImageConnectionTrial'
 import {
   changedImageEndpoint,
@@ -23,6 +25,7 @@ export function ImageConnectionSettings({
   image, savedImage, providers, revision, saving, issue, selectedId, onSelect, onChange, onSave,
 }) {
   const listId = useId()
+  const list = useRef(null)
   const [deleting, setDeleting] = useState(false)
   const { connections, default_connection_id: defaultId } = image
   const editing = connections.find(item => item.id === selectedId)
@@ -32,6 +35,20 @@ export function ImageConnectionSettings({
   const preset = catalogue.find(item => item.id === editing.provider)
   const sizes = [...new Set(['auto', ...(preset?.sizes || []), editing.size].filter(Boolean))]
   const isDefault = editing.id === defaultId
+  useLayoutEffect(() => {
+    const container = list.current
+    const reveal = () => {
+      const selected = container.querySelector('[aria-pressed="true"]')
+      if (!selected) return
+      const offset = selected.getBoundingClientRect().left - container.getBoundingClientRect().left
+      if (offset < 0 || offset + selected.offsetWidth > container.clientWidth) {
+        container.scrollLeft += offset - 2
+      }
+    }
+    reveal()
+    window.addEventListener('resize', reveal)
+    return () => window.removeEventListener('resize', reveal)
+  }, [editing.id])
   const endpointChanged = changedImageEndpoint(editing, saved)
   const keyState = editing.clear_api_key
     ? '保存后移除原 Key'
@@ -72,33 +89,32 @@ export function ImageConnectionSettings({
 
   return (
     <fieldset className="image-connections" aria-label="生图连接" disabled={saving}>
-      <div className="image-connection-toolbar">
-        <strong>连接列表 · {connections.length}</strong>
-        <button className="button button-secondary" type="button" onClick={add}>
-          <Plus size={15} aria-hidden="true" />新增连接
+      <div className="image-connection-bar">
+        <div className="image-connection-list" ref={list}>
+          {connections.map((item, index) => (
+            <button
+              type="button"
+              key={item.id}
+              aria-label={`编辑生图连接 ${index + 1} · ${item.name} · ${item.model}${item.id === defaultId ? ' · 默认' : ''}`}
+              aria-pressed={editing.id === item.id}
+              onClick={() => onSelect(item.id)}
+            >
+              <ProviderIcon id={item.provider} />
+              <span>
+                <strong>{item.name || '未命名连接'}</strong>
+                {item.id === defaultId && <b>默认</b>}
+              </span>
+              <small title={item.model}>{item.model || '待填写模型'}</small>
+            </button>
+          ))}
+        </div>
+        <button className="image-add" type="button" onClick={add} aria-label="新增连接">
+          <Plus size={16} aria-hidden="true" />新增连接
         </button>
       </div>
 
-      <div className="image-connection-list">
-        {connections.map((item, index) => (
-          <button
-            type="button"
-            key={item.id}
-            aria-label={`编辑生图连接 ${index + 1} · ${item.name} · ${item.model}${item.id === defaultId ? ' · 默认' : ''}`}
-            aria-pressed={editing.id === item.id}
-            onClick={() => onSelect(item.id)}
-          >
-            <span>
-              <strong>{item.name || '未命名连接'}</strong>
-              {item.id === defaultId && <b>新项目默认</b>}
-            </span>
-            <small title={item.model}>{item.model || '待填写模型'}</small>
-          </button>
-        ))}
-      </div>
-
-      <div className="image-connection-toolbar">
-        <strong>编辑连接</strong>
+      <div className="image-connection-toolbar image-connection-tools">
+        <strong>{isDefault ? '当前为新项目默认连接' : '此连接仅用于手动选择的项目'}</strong>
         <span>
           {!isDefault && (
             <button className="button button-secondary" type="button" onClick={() => update(connections, editing.id)}>
@@ -128,19 +144,6 @@ export function ImageConnectionSettings({
           {catalogue.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>
-      <label className="settings-field">
-        <span>模型名称</span>
-        <input list={listId} value={editing.model} onChange={event => patch({ model: event.target.value })} placeholder="选择或输入模型 ID" spellCheck={false} />
-        <datalist id={listId}>
-          {preset?.models?.map(model => <option key={model} value={model} />)}
-        </datalist>
-      </label>
-      <label className="settings-field">
-        <span>图片尺寸</span>
-        <select value={editing.size} onChange={event => patch({ size: event.target.value })}>
-          {sizes.map(size => <option key={size} value={size}>{size === 'auto' ? '自动匹配画幅' : size}</option>)}
-        </select>
-      </label>
 
       <div className="settings-field is-wide">
         <label htmlFor={listId + '-url'}>API 地址</label>
@@ -154,7 +157,7 @@ export function ImageConnectionSettings({
           placeholder="https://api.example.com/v1/images/generations"
           aria-describedby={listId + '-hint'}
         />
-        <small id={listId + '-hint'}>{preset?.hint || '可填写服务商提供的地址和模型名称。'} 请勿在地址中填写密钥。</small>
+        <small id={listId + '-hint'}>{preset?.hint || '请使用不含密钥的服务商 API 地址。'}</small>
       </div>
 
       <div className="settings-field is-wide">
@@ -185,10 +188,19 @@ export function ImageConnectionSettings({
         )}
       </div>
 
+      <ImageModelPicker key={'models-' + editing.id} entry={editing} saved={saved} preset={preset}
+        revision={revision} onChange={model => patch({ model })} />
+      <label className="settings-field">
+        <span>图片尺寸</span>
+        <select value={editing.size} onChange={event => patch({ size: event.target.value })}>
+          {sizes.map(size => <option key={size} value={size}>{size === 'auto' ? '自动匹配画幅' : size}</option>)}
+        </select>
+      </label>
+
       {issue && <p className="image-connection-error" role="alert">{issue}</p>}
-      <div className="image-connection-toolbar image-connection-save">
-        <span>{image !== savedImage ? '生图设置有未保存的修改' : '保存不会发起生图请求'}</span>
-        <button type="button" className="button button-primary" onClick={onSave}>
+      <div className="settings-section-actions image-connection-save">
+        <span>{image !== savedImage ? '生图设置有未保存的修改' : '应用到此设备上的生图连接'}</span>
+        <button type="button" className="button button-secondary" onClick={onSave}>
           <Save size={15} aria-hidden="true" />保存生图配置
         </button>
       </div>

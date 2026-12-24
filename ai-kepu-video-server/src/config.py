@@ -55,6 +55,41 @@ class ConfigConflict(ValueError):
     pass
 
 
+class LlmConfigError(ValueError):
+    """A fixed public message for invalid text connection changes."""
+
+
+def _update_llm_connection(previous, patch):
+    """Keep partial updates on one site. Never merge credentials across sites."""
+    from src.text.provider_catalog import get_provider
+
+    fields = {key: value for key, value in patch.items() if value is not None}
+    provider = str(fields.get("provider", previous["provider"])).strip().lower()
+    switched = provider != previous["provider"]
+    protocol_changed = (provider == "custom" and "protocol" in fields
+                        and fields["protocol"] != previous["protocol"])
+    if switched or protocol_changed:
+        preset = get_provider(provider)
+        if not preset:
+            raise LlmConfigError("请选择有效的生文服务商")
+        previous = {
+            "provider": provider,
+            "base_url": preset.get("preset_base_url") or preset["default_base_url"],
+            "protocol": preset.get("compatibility_protocol") or "openai",
+            "model": preset["recommended_model"],
+            "api_key": "",
+            "provider_options": {},
+        }
+    elif "base_url" in fields and fields["base_url"] != previous["base_url"]:
+        previous = {**previous, "api_key": "", "provider_options": {}}
+    updated = {**previous, **fields}
+    if provider == "custom" and not str(updated["base_url"]).strip() and (
+        switched or protocol_changed or updated["api_key"]
+    ):
+        raise LlmConfigError("请填写自定义生文接口的 API 地址")
+    return updated
+
+
 class Config:
     """配置类 - 默认配置 + data/config.json 运行时覆盖"""
 
@@ -165,6 +200,18 @@ class Config:
         config["revision"] = "initial"
         config_file = cls._resolve_config_file()
         if not config_file.exists():
+            # The legacy fallbacks combine an Anthropic address with the
+            # OpenAI protocol. Choose one coherent preset on a fresh install.
+            if (not any((cls.LLM_PROVIDER, cls.LLM_BASE_URL, cls.LLM_MODEL,
+                         cls.LLM_API_KEY, cls.ANTHROPIC_API_KEY))
+                    and cls.LLM_PROTOCOL == "openai"
+                    and cls.ANTHROPIC_BASE_URL == "https://api.anthropic.com"
+                    and cls.ANTHROPIC_MODEL == "claude-sonnet-4-5"):
+                from src.text.provider_catalog import get_provider
+
+                preset = get_provider("openai")
+                config["llm"].update(provider=preset["id"], model=preset["recommended_model"],
+                                     base_url=preset["preset_base_url"])
             cls._normalize_model_config(config)
             return config
 
@@ -197,7 +244,9 @@ class Config:
                 raise ConfigConflict("设置已在其他页面更新，请重新加载后重试")
             if isinstance(incoming.get("image"), dict):
                 current["image"] = normalize_image(incoming["image"], previous=current["image"])
-            for section in ("llm", "tts", "generation"):
+            if isinstance(incoming.get("llm"), dict):
+                current["llm"] = _update_llm_connection(current["llm"], incoming["llm"])
+            for section in ("tts", "generation"):
                 if isinstance(incoming.get(section), dict):
                     current[section].update({key: value for key, value in incoming[section].items() if value is not None})
             cls._normalize_model_config(current)

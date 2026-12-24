@@ -160,7 +160,7 @@ export function buildModelPayload(type, config) {
   }
 }
 
-export function validateConfig(config, llmProvider = null) {
+export function validateLlmConfig(config, llmProvider = null) {
   const usesProviderMetadata = llmProvider?.id && llmProvider.id !== 'custom'
   if (usesProviderMetadata) {
     if (!isLlmProviderReady(config.llm, llmProvider)) {
@@ -181,6 +181,12 @@ export function validateConfig(config, llmProvider = null) {
     if (!config.llm.api_key.trim()) return '请输入生文 API Key'
   }
   if (!config.llm.model.trim()) return '请输入生文模型'
+  return ''
+}
+
+export function validateConfig(config, llmProvider = null) {
+  const llmIssue = validateLlmConfig(config, llmProvider)
+  if (llmIssue) return llmIssue
   const imageIssue = validateImageConfig(config.image)
   if (imageIssue) return imageIssue.message
 

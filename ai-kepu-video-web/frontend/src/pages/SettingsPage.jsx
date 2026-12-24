@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
-  CheckCircle2,
-  CircleAlert,
+  LockKeyhole,
   Cpu,
   Image,
   LoaderCircle,
@@ -16,7 +15,7 @@ import {
   Upload,
   Volume2,
 } from 'lucide-react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import {
   createVoiceClone,
   deleteVoiceClone,
@@ -47,6 +46,7 @@ import {
   normalizeRetryInterval,
   restoreMimoTechnicalPreset,
   validateConfig,
+  validateLlmConfig,
   validateTtsTest,
 } from '../lib/settingsConfig'
 import {
@@ -63,6 +63,7 @@ import {
   isLlmProviderReady,
   mergeProviderModels,
   normalizeProviders,
+  providerDraftKey,
   switchProviderDraft,
 } from '../lib/llmProviderCatalog'
 import { toast } from '../lib/toast'
@@ -189,7 +190,7 @@ export function SettingsPage({ embedded = false, onClose }) {
       setAccountModels([])
       setLlmSyncState({ status: 'idle', message: '' })
       llmDraftsRef.current = initialized.llm.provider
-        ? { [initialized.llm.provider]: { ...initialized.llm, provider_options: { ...(initialized.llm.provider_options || {}) } } }
+        ? { [providerDraftKey(initialized.llm.provider, initialized.llm.protocol)]: { ...initialized.llm, provider_options: { ...(initialized.llm.provider_options || {}) } } }
         : {}
       setProviderTab(normalized.tts.provider)
       setVoices(normalizedVoices)
@@ -245,10 +246,14 @@ export function SettingsPage({ embedded = false, onClose }) {
       : Boolean(form.tts.api_url && form.tts.appid && form.tts.token && form.tts.cluster && form.tts.default_voice))
     const mimoReady = !mimoEnabled || Boolean(form.tts.mimo.base_url && form.tts.mimo.api_key && form.tts.mimo.model && form.tts.mimo.clone_model && form.tts.mimo.default_voice)
     return [
-      { label: '生文 API', ready: llmReady, detail: llmReady ? form.llm.model : '配置不完整' },
-      { label: '生图模型', ready: imageReady, detail: imageReady ? form.image.model : '配置不完整' },
-      { label: '豆包 TTS', ready: doubaoReady, detail: doubaoEnabled ? (doubaoReady ? '已启用' : '配置不完整') : '未启用' },
-      { label: 'MiMo TTS', ready: mimoReady, detail: mimoEnabled ? (mimoReady ? '已启用' : '配置不完整') : '未启用' },
+      { ready: llmReady, detail: selectedLlmProvider?.id === 'custom'
+        ? (form.llm.protocol === 'anthropic' ? 'Anthropic 兼容' : 'OpenAI 兼容')
+        : selectedLlmProvider?.name || '选择服务商' },
+      { ready: imageReady, detail: form.image.name || '选择连接' },
+      { ready: doubaoReady && mimoReady, detail: [
+        doubaoEnabled && '豆包', mimoEnabled && '小米 MiMo',
+      ].filter(Boolean).join(' / ') || '未启用' },
+      { detail: '并发与重试' },
     ]
   }, [form, selectedLlmProvider, savedImage])
 
@@ -291,12 +296,18 @@ export function SettingsPage({ embedded = false, onClose }) {
   }, [])
 
   const updateLlm = nextLlm => {
+    if (['base_url', 'api_key', 'protocol', 'provider_options'].some(field => nextLlm[field] !== form.llm[field])) {
+      syncRequestRef.current += 1
+      setAccountModels([])
+      setLlmSyncState({ status: 'idle', message: '' })
+    }
     currentLlmProviderRef.current = nextLlm.provider
     setForm(current => ({ ...current, llm: nextLlm }))
   }
 
   const selectLlmProvider = provider => {
-    if (!provider || provider.id === form.llm.provider) return
+    if (!provider || providerDraftKey(provider.id, provider.compatibility_protocol)
+      === providerDraftKey(form.llm.provider, form.llm.protocol)) return
     const switched = switchProviderDraft(llmDraftsRef.current, form.llm, provider)
     llmDraftsRef.current = switched.drafts
     currentLlmProviderRef.current = provider.id
@@ -338,17 +349,11 @@ export function SettingsPage({ embedded = false, onClose }) {
           sources: [...new Set([...(model?.sources || []), 'account'])],
         }))
       setAccountModels(syncedModels)
-      setForm(current => {
-        if (current.llm.provider !== provider.id) return current
-        const model = chooseProviderModel(current.llm.model, provider, [...localModels, ...syncedModels])
-        return model === current.llm.model
-          ? current
-          : { ...current, llm: { ...current.llm, model } }
-      })
       setLlmSyncState({
         status: 'success',
-        message: `验证成功，已同步 ${syncedModels.length} 个当前账号模型。`,
+        message: syncedModels.length ? `已拉取 ${syncedModels.length} 个账号模型` : '该渠道未返回模型，可继续使用当前选择。',
       })
+      return syncedModels.length > 0
     } catch (error) {
       if (!isCurrentProviderRequest(request, {
         loadGeneration: loadGenerationRef.current,
@@ -357,7 +362,9 @@ export function SettingsPage({ embedded = false, onClose }) {
       })) return
       setLlmSyncState({
         status: 'error',
-        message: error?.response?.data?.detail || '验证或同步失败，已保留当前模型列表和选择。',
+        message: [401, 403].includes(error?.response?.status)
+          ? '请检查 API Key 和模型目录访问权限。'
+          : '拉取失败，请检查地址与密钥。已保留当前模型列表和选择。',
       })
     }
   }
@@ -575,6 +582,27 @@ export function SettingsPage({ embedded = false, onClose }) {
     }
   }
 
+  const saveText = async () => {
+    const issue = validateLlmConfig(form, selectedLlmProvider)
+    if (issue) {
+      toast.warning(issue)
+      return
+    }
+    setSaving(true)
+    try {
+      const saved = await updateConfig({ llm: form.llm, revision: configRevisionRef.current })
+      configRevisionRef.current = saved.revision
+      const { llm } = normalizeConfig(saved)
+      setForm(current => ({ ...current, llm, revision: saved.revision }))
+      toast.success('生文配置已保存')
+    } catch (error) {
+      toast.error(error?.response?.status === 409
+        ? '配置已被修改，请重置后再保存。' : '保存生文配置失败，请检查连接。')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const saveConfig = async (imagesOnly = false) => {
     const invalid = validateImageConfig(form.image, savedImage)
     if (invalid) {
@@ -624,7 +652,7 @@ export function SettingsPage({ embedded = false, onClose }) {
       setForm(savedConfig)
       llmDraftsRef.current = {
         ...llmDraftsRef.current,
-        [savedConfig.llm.provider]: {
+        [providerDraftKey(savedConfig.llm.provider, savedConfig.llm.protocol)]: {
           ...savedConfig.llm,
           provider_options: { ...(savedConfig.llm.provider_options || {}) },
         },
@@ -671,33 +699,36 @@ export function SettingsPage({ embedded = false, onClose }) {
   return (
     <main className={`settings-page${embedded ? ' is-embedded' : ''}`}>
       <header className="settings-heading">
-        <div><p className="eyebrow">配置控制台</p><h1>API 配置</h1><p>维护生文、生图和配音服务连接，配置会原样提交给本地后端。</p></div>
-        <button className="button button-secondary" type="button" onClick={() => embedded ? onClose?.() : navigate(-1)}><ArrowLeft size={16} aria-hidden="true" />{embedded ? '关闭配置' : '返回生产'}</button>
+        <h1>模型与 API</h1>
+        <button className="button button-secondary" type="button" data-settings-initial-focus
+          onClick={() => embedded ? onClose?.() : navigate(-1)}>
+          <ArrowLeft size={16} aria-hidden="true" />{embedded ? '关闭配置' : '返回生产'}
+        </button>
       </header>
 
-      <section className="settings-readiness" aria-label="配置状态">
-        {readiness.map(item => <div key={item.label} className={item.ready ? 'is-ready' : 'is-warning'}>{item.ready ? <CheckCircle2 size={17} aria-hidden="true" /> : <CircleAlert size={17} aria-hidden="true" />}<span><strong>{item.label}</strong><small>{item.detail}</small></span></div>)}
-      </section>
-
       <div className="settings-layout">
-        <nav className="settings-section-nav" aria-label="配置章节">
-          {SECTION_LINKS.map(({ id, label, icon: Icon }) => <a href={`#${id}`} key={id}><Icon size={16} aria-hidden="true" />{label}</a>)}
-        </nav>
+        <SettingsNavigation readiness={readiness} />
 
         <div className="settings-console">
-          <ConfigSection id="settings-llm" icon={MessageSquareText} title="生文模型" badge="LLM" description="LiteLLM 统一调用层，支持 OpenAI 或 Anthropic 兼容协议。">
-            <LlmProviderSettings
-              value={form.llm}
-              providers={llmProviders}
-              models={displayedLlmModels}
-              syncState={llmSyncState}
-              onChange={updateLlm}
-              onProviderChange={selectLlmProvider}
-              onSync={syncLlmProviderModels}
-            />
+          <ConfigSection id="settings-llm" icon={MessageSquareText} title="生文模型" ready={readiness[0].ready} description="用于撰写文稿、拆分镜头和生成图片提示词。">
+            <fieldset className="settings-text" aria-label="生文连接" disabled={saving}>
+              <LlmProviderSettings
+                value={form.llm}
+                providers={llmProviders}
+                models={displayedLlmModels}
+                syncState={llmSyncState}
+                onChange={updateLlm}
+                onProviderChange={selectLlmProvider}
+                onSync={syncLlmProviderModels}
+              />
+              <div className="settings-section-actions">
+                <span>仅保存当前服务商的配置</span>
+                <button className="button button-secondary" type="button" onClick={saveText}>保存生文配置</button>
+              </div>
+            </fieldset>
           </ConfigSection>
 
-          <ConfigSection id="settings-image" icon={Image} title="生图模型" badge="Image" description="每个连接使用独立的 API Key。点击连接可以编辑，切换编辑对象不会更改默认连接。">
+          <ConfigSection id="settings-image" icon={Image} title="生图模型" ready={readiness[1].ready} description="每个连接可使用独立的 API Key，新项目使用默认连接。">
             <ImageConnectionSettings
               image={form.image}
               savedImage={savedImage}
@@ -718,7 +749,7 @@ export function SettingsPage({ embedded = false, onClose }) {
             />
           </ConfigSection>
 
-          <ConfigSection id="settings-tts" icon={Volume2} title="配音模型" badge="2 Providers" description="豆包与 MiMo 可同时启用；每个项目会保存音色和参数快照。">
+          <ConfigSection id="settings-tts" icon={Volume2} title="配音模型" ready={readiness[2].ready} description="可同时启用豆包与 MiMo，每个项目单独保存音色和参数。">
             <div className="settings-provider-switches"><label><input type="checkbox" checked={form.tts.enabled_providers.includes('doubao')} onChange={event => setProviderEnabled('doubao', event.target.checked)} /><span><strong>豆包 TTS</strong><small>预置 10 个本地音色</small></span></label><label><input type="checkbox" checked={form.tts.enabled_providers.includes('mimo')} onChange={event => setProviderEnabled('mimo', event.target.checked)} /><span><strong>小米 MiMo</strong><small>9 个预置 + 本地声音克隆</small></span></label></div>
             <Field label="新项目默认 Provider" wide group><Segmented value={form.tts.provider} onChange={value => form.tts.enabled_providers.includes(value) ? updateTts('provider', value) : toast.warning('请先启用该 Provider')} options={[['doubao', '豆包 TTS'], ['mimo', '小米 MiMo TTS']]} /></Field>
             <Field label="当前编辑" wide group><Segmented value={providerTab} onChange={setProviderTab} options={[['doubao', '豆包配置'], ['mimo', 'MiMo 配置']]} /></Field>
@@ -750,7 +781,7 @@ export function SettingsPage({ embedded = false, onClose }) {
             </div>
           </ConfigSection>
 
-          <ConfigSection id="settings-runtime" icon={Cpu} title="生成策略" badge="Runtime" description="并发和重试设置会保存为下个项目的默认值。">
+          <ConfigSection id="settings-runtime" icon={Cpu} title="生成策略" description="并发和重试设置会保存为下个项目的默认值。">
             <Field label="提示词并发" help="范围 1-8，默认 4；每段仍独立生成，过高可能触发模型限流。"><input type="number" min="1" max="8" step="1" value={form.generation.prompt_concurrency} onChange={event => updateSection('generation', 'prompt_concurrency', event.target.value)} onBlur={() => updateSection('generation', 'prompt_concurrency', normalizeConcurrency(form.generation.prompt_concurrency, 4))} /></Field>
             <Field label="配音并发" help="范围 1-8；调高更快，也更容易触发 provider 限流。"><input type="number" min="1" max="8" step="1" value={form.generation.tts_concurrency} onChange={event => updateSection('generation', 'tts_concurrency', event.target.value)} onBlur={() => updateSection('generation', 'tts_concurrency', normalizeConcurrency(form.generation.tts_concurrency))} /></Field>
             <Field label="生图并发" help="范围 1–8，默认 8。Agnes 每 60 秒最多请求 20 次，其他服务请参照账号限额。"><input type="number" min="1" max="8" step="1" value={form.generation.image_concurrency} onChange={event => updateSection('generation', 'image_concurrency', event.target.value)} onBlur={() => updateSection('generation', 'image_concurrency', normalizeConcurrency(form.generation.image_concurrency, 8))} /></Field>
@@ -760,7 +791,11 @@ export function SettingsPage({ embedded = false, onClose }) {
         </div>
       </div>
 
-      <footer className="settings-actions"><button className="button button-secondary" type="button" disabled={saving} onClick={loadConfig}><RefreshCw size={16} aria-hidden="true" />重置</button><button className="button button-primary" type="button" disabled={saving} onClick={() => saveConfig()}>{saving ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}{saving ? '保存中...' : '保存配置'}</button></footer>
+      <footer className="settings-actions">
+        <span><LockKeyhole size={14} aria-hidden="true" />配置保存在本机</span>
+        <button className="button button-secondary" type="button" disabled={saving} onClick={loadConfig}><RefreshCw size={16} aria-hidden="true" />重置</button>
+        <button className="button button-primary" type="button" disabled={saving} onClick={() => saveConfig()}>{saving ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}{saving ? '保存中...' : '保存配置'}</button>
+      </footer>
       <ConfirmDialog
         open={Boolean(cloneToDelete)}
         title="删除克隆音色"
@@ -775,8 +810,53 @@ export function SettingsPage({ embedded = false, onClose }) {
   )
 }
 
-function ConfigSection({ id, icon: Icon, title, badge, description, children }) {
-  return <section className="settings-section" id={id}><header><span><Icon size={18} aria-hidden="true" /></span><div><h2>{title}</h2><p>{description}</p></div><strong>{badge}</strong></header><div className="settings-fields">{children}</div></section>
+function SettingsNavigation({ readiness }) {
+  const nav = useRef(null)
+  const { hash } = useLocation()
+  const [active, setActive] = useState(SECTION_LINKS[0].id)
+
+  useEffect(() => {
+    const sections = SECTION_LINKS.map(link => document.getElementById(link.id))
+    const scrollRoot = nav.current.closest('.workspace-settings-overlay') || window
+    const scrollElement = scrollRoot === window ? document.documentElement : scrollRoot
+    const update = () => {
+      const top = scrollRoot === window ? 0 : scrollRoot.getBoundingClientRect().top
+      const last = scrollElement.scrollTop + scrollElement.clientHeight >= scrollElement.scrollHeight - 2
+      const current = last ? sections.at(-1) : sections.findLast(section =>
+        section?.getBoundingClientRect().top <= top + parseFloat(getComputedStyle(section).scrollMarginTop) + 12)
+      setActive(current?.id || SECTION_LINKS[0].id)
+    }
+    sections.find(section => '#' + section?.id === hash)?.scrollIntoView?.({ block: 'start' })
+    update()
+    scrollRoot.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    return () => {
+      scrollRoot.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [hash])
+
+  return <nav ref={nav} className="settings-section-nav" aria-label="配置章节">
+    {SECTION_LINKS.map(({ id, label, icon: Icon }, index) => (
+      <a href={'#' + id} key={id} aria-label={label} aria-current={id === active ? 'location' : undefined}>
+        <Icon size={18} aria-hidden="true" />
+        <span>{label}<small>{readiness[index].detail}</small></span>
+      </a>
+    ))}
+  </nav>
+}
+
+function ConfigSection({ id, icon: Icon, title, ready, description, children }) {
+  return <section className="settings-section" id={id}>
+    <header>
+      <Icon size={20} aria-hidden="true" />
+      <div><h2>{title}</h2><p>{description}</p></div>
+      {ready !== undefined && <span className={ready ? 'is-ready' : 'is-incomplete'}>
+        {ready ? '已配置' : '待配置'}
+      </span>}
+    </header>
+    <div className="settings-fields">{children}</div>
+  </section>
 }
 
 function Field({ label, help, wide = false, group = false, children }) {

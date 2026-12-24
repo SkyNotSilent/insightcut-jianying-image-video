@@ -119,6 +119,28 @@ def _connection(raw, previous=None, *, strict):
             "api_url": url, "model": model, "size": size, "api_key": key}
 
 
+def image_catalog_credentials(draft, saved_image=None):
+    """Resolve only the fields needed to list models, without creating a connection."""
+    provider = _text(draft.get("provider"))
+    if provider not in _PROVIDERS:
+        raise ImageConfigError("请选择生图服务商")
+    url = _endpoint(_text(draft.get("api_url")), provider)
+    key = _text(draft.get("api_key"))
+    if draft.get("clear_api_key") or not isinstance(draft.get("api_key", ""), str):
+        raise ImageConfigError("请先填写生图 API Key")
+    if not key:
+        identifier = _text(draft.get("connection_id"))
+        if not saved_image or not _ID.fullmatch(identifier):
+            raise ImageConfigError("请先填写生图 API Key")
+        connection = select_connection(saved_image, identifier)
+        if (provider, url) != (connection["provider"], connection["api_url"]):
+            raise ImageConfigError("服务商或地址已更改，请重新输入 API Key")
+        key = connection["api_key"]
+    if not key:
+        raise ImageConfigError("请先填写生图 API Key")
+    return provider, url, key
+
+
 def normalize_image(image, previous=None):
     """Migrate flat configs in memory. Merge secrets by ID only on explicit save."""
     old = {c["id"]: c for c in previous["connections"]} if previous else {}
