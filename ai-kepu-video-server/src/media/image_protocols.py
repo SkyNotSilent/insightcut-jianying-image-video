@@ -6,10 +6,21 @@ from urllib.parse import quote, urlsplit
 from src.api.error_model import ClassifiedError, ErrorCode, make_safe_error
 
 
+def is_openrouter_images(url):
+    parsed = urlsplit(url)
+    return parsed.hostname == "openrouter.ai" and parsed.path.rstrip("/") in {
+        "/api/v1/images", "/api/v1/images/generations",
+    }
+
+
 def _landscape_size(width, height, square, standard, wide):
     ratio = max(width, height) / min(width, height)
     size = wide if ratio >= 1.6 else standard if ratio >= 1.15 else square
     return size if width >= height else "x".join(reversed(size.split("x")))
+
+
+def _aspect_ratio(width, height):
+    return _landscape_size(width, height, "1x1", "4x3", "16x9").replace("x", ":")
 
 
 def _size(config, width, height):
@@ -21,7 +32,7 @@ def _size(config, width, height):
             return size
         if size != "auto":
             width, height = map(int, size.split("x"))
-        return _landscape_size(width, height, "1x1", "4x3", "16x9").replace("x", ":")
+        return _aspect_ratio(width, height)
     if size != "auto":
         return size
     if provider == "agnes":
@@ -43,7 +54,6 @@ def image_request(config, prompt, width, height):
     provider = config["provider"]
     key = config["api_key"]
     headers = {"Content-Type": "application/json"}
-    size = _size(config, width, height)
     if provider == "gemini":
         url = url.replace("{model}", quote(model.removeprefix("models/"), safe=""))
         headers["x-goog-api-key"] = key
@@ -51,12 +61,21 @@ def image_request(config, prompt, width, height):
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseModalities": ["TEXT", "IMAGE"],
-                "imageConfig": {"aspectRatio": size},
+                "imageConfig": {"aspectRatio": _size(config, width, height)},
             },
         }
+    elif provider in {"openai", "custom"} and is_openrouter_images(url):
+        headers["Authorization"] = f"Bearer {key}"
+        payload = {"model": model, "prompt": prompt}
+        if config.get("size") and config["size"] != "auto":
+            payload["size"] = config["size"]
+        elif model != "tencent/hy-world-2.1-panorama":
+            # Some OpenRouter models reject pixel dimensions even for an
+            # otherwise supported aspect ratio. Panorama has a fixed canvas.
+            payload["aspect_ratio"] = _aspect_ratio(width, height)
     else:
         headers["Authorization"] = f"Bearer {key}"
-        payload = {"model": model, "prompt": prompt, "size": size}
+        payload = {"model": model, "prompt": prompt, "size": _size(config, width, height)}
         if provider != "seedream":
             payload["n"] = 1
         if provider == "agnes":

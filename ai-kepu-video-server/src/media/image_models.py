@@ -14,6 +14,7 @@ from src.image_connections import (
     ImageConfigError,
     image_catalog_credentials,
 )
+from src.media.image_protocols import is_openrouter_images
 
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_PAGES = 5
@@ -42,9 +43,12 @@ def _catalog(provider, endpoint):
     path = parsed.path.rstrip("/")
     if provider == "gemini":
         return "gemini", endpoint.rstrip("/").removesuffix("/{model}:generateContent")
+    host = parsed.hostname
+    if provider in {"openai", "custom"} and is_openrouter_images(endpoint):
+        # The general catalog omits the minimum number of reference images.
+        return "images", parsed._replace(path="/api/v1/images/models").geturl()
     if not path.endswith("/images/generations"):
         raise _CatalogError(_UNSUPPORTED)
-    host = parsed.hostname
     if (provider == "qwen" and path == "/compatible-mode/v1/images/generations"
             and (host.endswith(".maas.aliyuncs.com") or host in {
                 "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com",
@@ -53,8 +57,6 @@ def _catalog(provider, endpoint):
     adapter = "images"
     if provider == "seedream" and host == "ark.cn-beijing.volces.com":
         adapter = "ark"
-    if host == "openrouter.ai" and path == "/api/v1/images/generations":
-        adapter = "openrouter"
     return adapter, endpoint.rstrip("/").removesuffix("/images/generations") + "/models"
 
 
@@ -88,7 +90,43 @@ _OTHER_MODES = {
 
 def _tags(value):
     values = value if isinstance(value, list) else [value]
+    values = [tag.get("type") if isinstance(tag, dict) else tag for tag in values]
     return {re.sub(r"[-_\s]", "", tag.lower()) for tag in values if isinstance(tag, str)}
+
+
+def _requires_references(parameters, key):
+    rule = parameters.get(key) if isinstance(parameters, dict) else None
+    minimum = rule.get("min") if isinstance(rule, dict) else None
+    return isinstance(minimum, (int, float)) and minimum > 0
+
+
+def _svg_only(metadata):
+    # The asset pipeline accepts raster images only. Treat absent format
+    # information and mixed raster/vector options as potentially compatible.
+    params = metadata.get("supported_parameters")
+    output = params.get("output_format") if isinstance(params, dict) else None
+    values = _tags(output.get("values")) if isinstance(output, dict) else set()
+    return bool(values) and values <= {"svg", "image/svg+xml", "image/svg"}
+
+
+def _accepts_prompt(item):
+    # Storyboards send a prompt alone. Image editors can also declare both
+    # text input and image output while still requiring a source image.
+    if _requires_references(item.get("supported_parameters"), "input_references"):
+        return False
+    for metadata in (item, item.get("architecture")):
+        if not isinstance(metadata, dict):
+            continue
+        inputs = metadata.get("input_modalities") or metadata.get("inputModalities")
+        modes = _tags(inputs)
+        if "image" in modes and "text" not in modes:
+            return False
+        if isinstance(inputs, list) and any(
+            isinstance(entry, dict) and _requires_references(entry.get("supported_inputs"), "references")
+            for entry in inputs
+        ):
+            return False
+    return True
 
 
 def _classification(item, identifier, adapter):
@@ -105,6 +143,13 @@ def _classification(item, identifier, adapter):
         if (methods and "generatecontent" not in methods) or identifier.lower().startswith("imagen"):
             return None
 
+    if not _accepts_prompt(item) or _svg_only(item):
+        return None
+    outputs = item.get("output_modalities") or item.get("outputModalities")
+    if isinstance(outputs, list):
+        images = [entry for entry in outputs if "image" in _tags(entry)]
+        if images and all(isinstance(entry, dict) and _svg_only(entry) for entry in images):
+            return None
     capabilities = item.get("capabilities")
     endpoints = item.get("endpoints")
     has_generation_endpoint = False
@@ -203,9 +248,6 @@ def _list_models(provider, endpoint, key):
     params = {}
     if adapter == "gemini":
         params = {"pageSize": 100}
-    elif adapter == "openrouter":
-        # An unfiltered OpenRouter directory only contains text-output models.
-        params = {"output_modalities": "image", "endpoints": "/api/v1/images/generations"}
     groups = {"models": {}, "unverified_models": {}}
     tokens = set()
     seen = 0

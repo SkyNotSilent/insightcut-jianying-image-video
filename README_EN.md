@@ -226,10 +226,11 @@ For a custom gateway, choose **OpenAI compatible** or **Anthropic compatible**, 
 
 In [Image settings](http://localhost:2001/settings#settings-image), add a named connection for each account or model. Enter the endpoint and key, click **拉取模型** (Fetch models), choose a model and size, then save the image settings. Fetching works before saving and does not generate an image.
 
-Some channels provide only model names. The picker uses known image families and output metadata to filter results and groups unclassified models separately. Use a preset or enter an ID manually if the directory is unavailable. Listing a model does not guarantee account access. The optional trial asks for confirmation and sends one potentially billable request.
+Some channels provide only model names. The picker uses known image families and output metadata, skips models that explicitly require a reference image and groups unclassified models separately. Use a preset or enter an ID manually if the directory is unavailable. Listing a model does not guarantee account access. The optional trial asks for confirmation and sends one potentially billable request.
 
 - Existing Agnes settings are loaded automatically. Connections sharing an Agnes key share a rolling limit of 20 requests per minute.
 - OpenAI Images and custom synchronous Images endpoints accept a `/v1` base or a full generation URL. Responses may contain a URL or Base64 data.
+- For [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/image-generation), use the custom OpenAI-compatible connection with `https://openrouter.ai/api/v1`. The image picker excludes models requiring a reference image and models limited to SVG output. Leave sizing on automatic for models that reject fixed pixel sizes.
 - For Alibaba Cloud Qwen-Image, replace `{WorkspaceId}` with your workspace ID and use the Images endpoint for your region.
 - For Doubao Seedream, use an Ark API key and a model or inference endpoint ID available to your account.
 - For Google Gemini, select an image-capable model and keep `{model}` in the native `generateContent` URL.

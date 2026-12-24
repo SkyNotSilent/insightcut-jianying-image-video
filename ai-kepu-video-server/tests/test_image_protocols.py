@@ -10,6 +10,7 @@ from src.api.error_model import ClassifiedError, ErrorCode
 from src.config import Config
 from src.media import image_generator as media
 from src.media.image_generator import ImageGenerator
+from src.media.image_protocols import image_request
 
 
 B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -93,6 +94,36 @@ def test_images_protocols(generate, monkeypatch, provider, model, canvas, expect
         assert "n" not in payload
     else:
         assert payload["n"] == 1
+
+
+@pytest.mark.parametrize(("canvas", "ratio"), [
+    ((1920, 1080), "16:9"), ((1080, 1920), "9:16"), ((1080, 1080), "1:1"),
+    ((1440, 1080), "4:3"), ((1080, 1440), "3:4"),
+])
+@pytest.mark.parametrize(("provider", "suffix"), [("openai", "/generations"), ("custom", "")])
+def test_openrouter_auto_uses_aspect_ratio_for_text_to_image(provider, suffix, canvas, ratio):
+    url = "https://openrouter.ai/api/v1/images" + suffix
+    model = "black-forest-labs/flux-3.1-image"
+    config = {"provider": provider, "api_url": url, "model": model, "api_key": SECRET, "size": "auto"}
+    target, headers, data = image_request(config, "prompt", *canvas)
+    assert target == url and headers["Authorization"] == f"Bearer {SECRET}"
+    assert data.get("aspect_ratio") == ratio
+    assert data["model"] == model and data["prompt"] == "prompt"
+    assert "size" not in data
+    panorama = image_request({**config, "model": "tencent/hy-world-2.1-panorama"}, "prompt", *canvas)[2]
+    assert "size" not in panorama and "aspect_ratio" not in panorama
+    fixed = image_request({**config, "size": "1024x1024"}, "prompt", *canvas)[2]
+    assert fixed["size"] == "1024x1024" and "aspect_ratio" not in fixed
+
+
+@pytest.mark.parametrize("url", [
+    "https://openrouter.ai.invalid/api/v1/images/generations",
+    "https://openrouter.ai/private/v1/images/generations",
+])
+def test_ordinary_image_gateway_keeps_its_pixel_size(url):
+    config = {"provider": "custom", "api_url": url, "model": "any", "api_key": SECRET}
+    data = image_request(config, "prompt", 1920, 1080)[2]
+    assert data == {"model": "any", "prompt": "prompt", "size": "1536x1024", "n": 1}
 
 
 @pytest.mark.parametrize(("size", "field", "ratio"), [

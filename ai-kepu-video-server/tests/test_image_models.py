@@ -257,14 +257,57 @@ def test_authoritative_capability_beats_name_and_unknown_is_separate(feed):
     assert ids(result, "unverified_models") == ["private-deployment-32", "unknown-abc"]
 
 
-def test_openrouter_images_filter_only_on_its_own_api(feed):
+@pytest.mark.parametrize("path", ["/api/v1", "/api/v1/images", "/api/v1/images/generations"])
+def test_openrouter_uses_typed_image_directory_and_excludes_edit_only_models(feed, path):
     calls, replies = feed
-    for host in ("openrouter.ai", "openrouter.ai.invalid"):
-        replies.append(response({"data": [{"id": "vendor/deployment", "endpoints": ["/api/v1/images"]}]}))
-        result = discover(api_url=f"https://{host}/api/v1")
-        assert ids(result) == ["vendor/deployment"]
-    assert calls[0][1]["params"] == {"output_modalities": "image", "endpoints": "/api/v1/images/generations"}
-    assert not calls[1][1]["params"]
+    image = {"output_modalities": [{"type": "image"}]}
+    replies.append(response({"data": [
+        {"id": "vendor/art", **image, "input_modalities": [{"type": "text"}]},
+        {"id": "vendor/optional", **image, "supported_parameters": {"input_references": {"min": 0, "max": 8}}},
+        {"id": "recraft/remove-background", **image, "input_modalities": [{"type": "image"}]},
+        {"id": "vendor/required", **image, "input_modalities": [{"type": "text"}, {"type": "image"}],
+         "supported_parameters": {"input_references": {"min": 1, "max": 8}}},
+        {"id": "vendor/edited", **image,
+         "input_modalities": [{"type": "text"}, {"type": "image", "supported_inputs": {"references": {"min": 1}}}]},
+        {"id": "gpt-image-only-vision", "output_modalities": [{"type": "text"}]},
+    ]}))
+    result = discover(api_url="https://openrouter.ai" + path)
+    assert calls[0][0] == "https://openrouter.ai/api/v1/images/models"
+    assert not calls[0][1]["params"]
+    assert ids(result) == ["vendor/art", "vendor/optional"]
+    assert not result["unverified_models"]
+
+
+def test_image_directory_rejects_only_explicitly_incompatible_output_formats(feed):
+    _, replies = feed
+    def formats(*names):
+        return {"supported_parameters": {"output_format": {"type": "enum", "values": list(names)}}}
+
+    replies.append(response({"data": [
+        {"id": "vendor/vector", "output_modalities": ["image"], **formats("svg")},
+        {"id": "vendor/vector-only", "output_modalities": [{"type": "image", **formats("image/svg+xml")}]},
+        {"id": "vendor/both", "output_modalities": ["image"], **formats("svg", "PNG")},
+        {"id": "vendor/raster", "output_modalities": ["image"], **formats("image/jpeg")},
+        {"id": "vendor/preview", "output_modalities": [{"type": "image", **formats("webp")}]},
+        {"id": "vendor/unspecified", "output_modalities": ["image"], **formats()},
+    ]}))
+    result = discover(api_url="https://openrouter.ai/api/v1")
+    assert ids(result) == ["vendor/both", "vendor/raster", "vendor/preview", "vendor/unspecified"]
+    assert not result["unverified_models"]
+
+
+def test_compatible_gateway_stays_on_its_own_api_and_respects_required_image_inputs(feed):
+    calls, replies = feed
+    replies.append(response({"data": [
+        {"id": "vendor/deployment", "endpoints": ["/api/v1/images"]},
+        {"id": "vendor/only-input", "architecture": {"input_modalities": ["image"], "output_modalities": ["image"]}},
+        {"id": "vendor/required", "output_modalities": ["image"], "supported_parameters": {"input_references": {"min": 1}}},
+        {"id": "vendor/generate", "output_modalities": ["image"], "supported_parameters": ["input_references"]},
+    ]}))
+    result = discover(api_url="https://openrouter.ai.invalid/api/v1")
+    assert ids(result) == ["vendor/deployment", "vendor/generate"]
+    assert calls[0][0] == "https://openrouter.ai.invalid/api/v1/models"
+    assert not calls[0][1]["params"]
 
 
 def test_output_metadata_overrides_input_name_and_generic_endpoint(feed):
