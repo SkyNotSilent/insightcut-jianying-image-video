@@ -207,10 +207,10 @@ Open <http://localhost:2001/settings>:
 
 1. Select a LiteLLM text provider and model, then enter the required credentials.
 2. Fetch account models if the provider offers a directory. Save the text settings independently.
-3. Choose an image provider, enter its endpoint and API key, then fetch or type a model ID and check the image size.
+3. Choose an image provider, enter its endpoint and API key, then fetch or type a model ID, check the image size and save the image settings.
 4. Enable Doubao TTS, MiMo TTS, or both, and select the default provider for new tasks.
 5. Enable and preview voices. For MiMo voice cloning, confirm authorization and upload or record a reference.
-6. Save the configuration and return to the manuscript page.
+6. The bottom **保存配置** (Save configuration) button saves all settings. Text and image settings can also be saved separately with their own buttons. Return to the manuscript page.
 
 Credentials remain in local configuration. Never commit <code>.env</code>, <code>data/config.json</code>, API keys, access tokens, or screenshots containing secrets.
 
