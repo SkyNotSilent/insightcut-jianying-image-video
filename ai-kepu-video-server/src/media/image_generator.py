@@ -1,21 +1,25 @@
 """
 图片生成模块
-基于 OpenAI/兼容图像生成接口生成 AI 图像
+使用项目选择的生图连接生成并保存图片
 """
 
-import base64
 from collections import deque
+from dataclasses import replace
+from io import BytesIO
 import logging
 import re
 import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlparse
 
 import requests
 
-from src.config import Config
+from src.api.task_runtime import TaskCancelled
+from src.config import Config, ConfigConflict
+from src.image_connections import select_connection
+from src.media.image_protocols import image_request, image_source
+from src.utils.media_validation import validate_image
 from src.api.error_model import (
     ClassifiedError,
     ErrorCode,
@@ -25,7 +29,7 @@ from src.api.error_model import (
 
 logger = logging.getLogger(__name__)
 _RATE_LIMIT_LOCK = threading.Lock()
-_IMAGE_REQUEST_TIMESTAMPS = deque()
+_IMAGE_REQUEST_TIMESTAMPS: dict[int, deque[float]] = {}
 _IMAGE_RATE_LIMIT = 20
 _IMAGE_RATE_WINDOW_SECONDS = 60.0
 
@@ -64,18 +68,18 @@ class GeneratedImagePath(str):
 
 
 class ImageGenerator:
-    """图片生成器 - OpenAI/兼容 images generations 接口"""
+    """图片生成器 - Images 和 Gemini generateContent"""
 
     def __init__(self, output_dir: str = "output/images", generation_config: dict = None):
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self.image_config = Config.image_config()
-        self.api_url = self.image_config.get("api_url") or Config.SEEDREAM_API_URL
-        self.api_key = self.image_config.get("api_key") or Config.SEEDREAM_API_KEY
-        self.model = self.image_config.get("model") or Config.SEEDREAM_MODEL
-        self.size = self.image_config.get("size") or "auto"
         generation_config = generation_config or Config.generation_config()
-        retry_count = generation_config.get("retry_count", 2)
+        self.image_snapshot = generation_config.get("image_connection")
+        self.provider = (self.image_snapshot.get("provider")
+                         if isinstance(self.image_snapshot, dict) else None) or "image"
+        self.single_attempt = generation_config.get("single_attempt") is True
+        self.trial_revision = generation_config.get("trial_revision") if self.single_attempt else None
+        retry_count = 0 if self.single_attempt else generation_config.get("retry_count", 2)
         self.max_attempts = max(1, min(6, int(retry_count) + 1))
         self.retry_interval_seconds = max(
             1,
@@ -110,104 +114,121 @@ class ImageGenerator:
         suffix = (style_suffix or "").strip() or STYLE_PRESETS.get(style, STYLE_PRESETS["写实风格"])
         full_prompt = f"{prompt}, {suffix}"
 
-        if not self.api_key:
-            raise ValueError("图像生成 API Key 未配置")
+        result, submitted, failure = self._generate_image(prompt, suffix, full_prompt, width, height)
+        # Keep provider responses and authenticated requests out of exception chains.
+        if failure:
+            if failure.code is ErrorCode.CANCELLED:
+                raise TaskCancelled(failure.safe_message) from None
+            raise ClassifiedError(failure) from None
 
-        # 尺寸映射（可配置，auto 时按宽高比选择常见兼容规格）
-        size = self._pick_size(width, height)
-
-        logger.debug(f"生成图像 [{index+1}]: {full_prompt[:60]}...")
-
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}",
-        }
-        payload = {
-            "model": self.model,
-            "prompt": full_prompt,
-            "n": 1,
-            "size": size,
-        }
-        if not self._is_openai_official_endpoint():
-            # Agnes 等中转/兼容接口要求 response_format 放在 extra_body 中。
-            payload["extra_body"] = {"response_format": "url"}
-
-        resp = None
-        attempt = 0
-        fallback_prompts = iter(self._content_policy_fallbacks(prompt, suffix))
-        fallback_used = False
-        while True:
-            try:
-                self._wait_for_rate_limit()
-                resp = requests.post(self.api_url, headers=headers, json=payload, timeout=90)
-                resp.raise_for_status()
-                break
-            except requests.HTTPError as e:
-                if self._is_content_policy_rejection(resp):
-                    try:
-                        payload["prompt"] = next(fallback_prompts)
-                    except StopIteration:
-                        raise ClassifiedError(
-                            make_safe_error(
-                                ErrorCode.CONTENT_POLICY,
-                                provider="agnes",
-                                http_status=getattr(resp, "status_code", 400),
-                                request_id=self._response_request_id(resp),
-                            )
-                        ) from None
-                    fallback_used = True
-                    logger.warning("图片提示词未通过内容检查，已改用安全表达重试")
-                    continue
-                safe = classify_exception(e, provider="agnes")
-                if not safe.retryable or attempt >= self.max_attempts - 1:
-                    raise ClassifiedError(safe) from None
-                wait_seconds = self._retry_delay(resp, attempt)
-                logger.warning(
-                    "图像生成失败（第%s次），%.0f秒后重试",
-                    attempt + 1,
-                    wait_seconds,
-                )
-                self._pause(wait_seconds)
-                attempt += 1
-            except Exception as e:
-                safe = classify_exception(e, provider="agnes")
-                if not safe.retryable or attempt >= self.max_attempts - 1:
-                    raise ClassifiedError(safe) from None
-                wait_seconds = self._retry_delay(None, attempt)
-                logger.warning(
-                    "图像生成失败（第%s次），%.0f秒后重试",
-                    attempt + 1,
-                    wait_seconds,
-                )
-                self._pause(wait_seconds)
-                attempt += 1
-        data = resp.json()
-
-        if not data.get("data"):
-            raise ClassifiedError(
-                make_safe_error(ErrorCode.PROVIDER_ERROR, provider="agnes")
-            ) from None
-
-        image_bytes = self._extract_image_bytes(data)
-        output_path = self.output_dir / f"{output_stem}{self._detect_image_extension(image_bytes)}"
+        image_bytes, extension = result
+        output_path = self.output_dir / f"{output_stem}{extension}"
         output_path.write_bytes(image_bytes)
-        logger.debug(f"图像保存: {output_path} ({len(image_bytes)} 字节)")
+        logger.debug("图像已保存，大小 %s 字节", len(image_bytes))
         return GeneratedImagePath(
             str(output_path),
             requested_prompt=full_prompt,
-            submitted_prompt=str(payload["prompt"]),
-            fallback_used=fallback_used,
+            submitted_prompt=submitted,
+            fallback_used=submitted != full_prompt,
         )
 
+    def _generate_image(self, prompt, suffix, full_prompt, width, height):
+        provider = self.provider
+        try:
+            if self.trial_revision is not None:
+                config = Config.image_config(self.image_snapshot, expected_revision=self.trial_revision)
+            elif self.image_snapshot is None:
+                config = Config.image_config()
+            else:
+                config = Config.image_config(self.image_snapshot)
+            if not isinstance(config, dict):
+                raise ValueError("Missing image configuration")
+            if not config.get("provider"):
+                config = select_connection(config)
+            provider = config["provider"]
+            if not all(config.get(field) for field in ("api_key", "api_url", "model")):
+                raise ValueError("Missing image configuration")
+        except ConfigConflict:
+            return None, None, make_safe_error(ErrorCode.CONFLICT, provider=provider)
+        except (KeyError, TypeError, ValueError):
+            return None, None, make_safe_error(ErrorCode.CONFIG_MISSING, provider=provider)
+
+        # This is the only boundary with access to credentials. Never propagate
+        # transport or decoder exceptions carrying private frame locals.
+        try:
+            return self._request_image(config, prompt, suffix, full_prompt, width, height)
+        except TaskCancelled:
+            return None, None, make_safe_error(ErrorCode.CANCELLED, provider=provider)
+        except ClassifiedError as error:
+            return None, None, error.safe_error
+        except Exception:
+            return None, None, make_safe_error(ErrorCode.PROVIDER_ERROR, provider=provider)
+
+    def _request_image(self, config, prompt, suffix, full_prompt, width, height):
+        provider = config["provider"]
+        submitted = full_prompt
+        fallback_prompts = iter(self._content_policy_fallbacks(prompt, suffix))
+        attempt = 0
+        while True:
+            if provider == "agnes":
+                self._wait_for_rate_limit(hash(config["api_key"]))
+            response = None
+            try:
+                url, headers, payload = image_request(config, submitted, width, height)
+                response = requests.post(
+                    url, headers=headers, json=payload, timeout=90, allow_redirects=False
+                )
+                response.raise_for_status()
+                if 300 <= response.status_code < 400:
+                    return None, None, make_safe_error(
+                        ErrorCode.PROVIDER_ERROR, provider=provider, http_status=response.status_code
+                    )
+                break
+            except (requests.RequestException, OSError) as error:
+                safe = self._provider_error(error, config)
+            except (TypeError, ValueError, ZeroDivisionError):
+                return None, None, make_safe_error(ErrorCode.CONFIG_MISSING, provider=provider)
+
+            if self._is_content_policy_rejection(response):
+                submitted = None if self.single_attempt else next(fallback_prompts, None)
+                if submitted is None:
+                    return None, None, make_safe_error(
+                        ErrorCode.CONTENT_POLICY, provider=provider,
+                        http_status=safe.http_status, request_id=safe.request_id,
+                    )
+                logger.warning("图片提示词未通过内容检查，已改用安全表达重试")
+                continue
+            if not safe.retryable or attempt >= self.max_attempts - 1:
+                return None, None, safe
+            self._pause(self._retry_delay(safe, attempt))
+            attempt += 1
+
+        # Malformed successful responses must not cause a second billable POST.
+        source = image_source(response.json(), provider)
+
+        if isinstance(source, str):
+            for attempt in range(self.max_attempts):
+                try:
+                    download = requests.get(source, timeout=90)
+                    download.raise_for_status()
+                    source = download.content
+                    break
+                except (requests.RequestException, OSError) as error:
+                    safe = self._provider_error(error, config)
+                if not safe.retryable or attempt >= self.max_attempts - 1:
+                    return None, None, safe
+                self._pause(self._retry_delay(safe, attempt))
+        image = validate_image(BytesIO(source))
+        extension = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}[image["format"]]
+        return (source, extension), submitted, None
+
     @staticmethod
-    def _response_request_id(resp) -> str:
-        headers = getattr(resp, "headers", {}) or {}
-        return str(
-            headers.get("x-request-id")
-            or headers.get("request-id")
-            or headers.get("cf-ray")
-            or ""
-        )
+    def _provider_error(error, config):
+        safe = classify_exception(error, provider=config["provider"])
+        # Some gateways echo values from the incoming headers as a request ID.
+        if safe.request_id and config["api_key"] in safe.request_id:
+            safe = replace(safe, request_id=None)
+        return safe
 
     @staticmethod
     def _is_content_policy_rejection(resp) -> bool:
@@ -263,16 +284,6 @@ class ImageGenerator:
                 seen.add(normalized)
                 yield normalized
 
-    def _is_openai_official_endpoint(self) -> bool:
-        parsed = urlparse(self.api_url)
-        return parsed.netloc in {"api.openai.com", "api.openai.com:443"}
-
-    def _is_agnes_endpoint(self) -> bool:
-        return urlparse(self.api_url).netloc in {
-            "apihub.agnes-ai.com",
-            "apihub.agnes-ai.com:443",
-        }
-
     def _pause(self, seconds):
         wait = getattr(self, 'on_provider_wait', None)
         token = getattr(self, 'cancellation', None)
@@ -284,97 +295,27 @@ class ImageGenerator:
         finally:
             if wait: wait(False)
 
-    def _wait_for_rate_limit(self) -> None:
-        with _RATE_LIMIT_LOCK:
-            while True:
+    def _wait_for_rate_limit(self, key_hash: int) -> None:
+        # Quota follows an Agnes key, including when multiple connections share it.
+        while True:
+            with _RATE_LIMIT_LOCK:
                 now = time.monotonic()
-                while (
-                    _IMAGE_REQUEST_TIMESTAMPS
-                    and now - _IMAGE_REQUEST_TIMESTAMPS[0] >= _IMAGE_RATE_WINDOW_SECONDS
-                ):
-                    _IMAGE_REQUEST_TIMESTAMPS.popleft()
-                if len(_IMAGE_REQUEST_TIMESTAMPS) < _IMAGE_RATE_LIMIT:
-                    _IMAGE_REQUEST_TIMESTAMPS.append(now)
+                for key, timestamps in list(_IMAGE_REQUEST_TIMESTAMPS.items()):
+                    while timestamps and now - timestamps[0] >= _IMAGE_RATE_WINDOW_SECONDS:
+                        timestamps.popleft()
+                    if not timestamps:
+                        del _IMAGE_REQUEST_TIMESTAMPS[key]
+                timestamps = _IMAGE_REQUEST_TIMESTAMPS.setdefault(key_hash, deque())
+                if len(timestamps) < _IMAGE_RATE_LIMIT:
+                    timestamps.append(now)
                     return
-                wait_seconds = max(
-                    0.01,
-                    _IMAGE_RATE_WINDOW_SECONDS - (now - _IMAGE_REQUEST_TIMESTAMPS[0]),
-                )
-                self._pause(wait_seconds)
+                wait_seconds = max(0.01, _IMAGE_RATE_WINDOW_SECONDS - (now - timestamps[0]))
+            self._pause(wait_seconds)
 
-    def _retry_delay(self, resp, attempt: int = 0) -> float:
-        if resp is not None and resp.status_code == 429:
-            retry_after = resp.headers.get("retry-after")
-            try:
-                return max(0.0, float(retry_after))
-            except (TypeError, ValueError):
-                return 60.0
+    def _retry_delay(self, failure, attempt: int = 0) -> float:
+        if failure and failure.code is ErrorCode.RATE_LIMIT:
+            return failure.retry_after_seconds if failure.retry_after_seconds is not None else 60.0
         return float(self.retry_interval_seconds * (attempt + 1))
-
-    def _extract_image_bytes(self, data: dict) -> bytes:
-        item = data["data"][0]
-        if item.get("url"):
-            # 下载阶段沿用统一失败重试次数。
-            for attempt in range(self.max_attempts):
-                try:
-                    img_resp = requests.get(item["url"], timeout=90)
-                    img_resp.raise_for_status()
-                    return img_resp.content
-                except Exception as e:
-                    if attempt == self.max_attempts - 1:
-                        raise ClassifiedError(
-                            classify_exception(e, provider="agnes")
-                        ) from None
-                    wait_seconds = self._retry_delay(None, attempt)
-                    logger.warning(
-                        "图片下载失败（第%s次），%.0f秒后重试",
-                        attempt + 1,
-                        wait_seconds,
-                    )
-                    self._pause(wait_seconds)
-        if item.get("b64_json"):
-            return base64.b64decode(item["b64_json"])
-        if item.get("base64"):
-            return base64.b64decode(item["base64"])
-        raise ClassifiedError(
-            make_safe_error(ErrorCode.PROVIDER_ERROR, provider="agnes")
-        ) from None
-
-    def _detect_image_extension(self, image_bytes: bytes) -> str:
-        if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-            return ".png"
-        if image_bytes.startswith(b"\xff\xd8\xff"):
-            return ".jpg"
-        if image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP":
-            return ".webp"
-        return ".jpg"
-
-    def _pick_size(self, width: int, height: int) -> str:
-        """根据宽高比选择常见 OpenAI/兼容接口支持的 size 参数。"""
-        if self.size and self.size != "auto":
-            return self.size
-
-        ratio = width / height
-        model = (self.model or "").lower()
-        if self._is_agnes_endpoint():
-            if ratio >= 1.6:
-                return "1024x576"
-            if ratio <= 0.65:
-                return "576x1024"
-            return "1024x1024"
-        if "dall-e-3" in model or "dalle-3" in model:
-            if ratio >= 1.6:
-                return "1792x1024"
-            elif ratio <= 0.65:
-                return "1024x1792"
-            return "1024x1024"
-
-        if ratio >= 1.6:
-            return "1536x1024"
-        elif ratio <= 0.65:
-            return "1024x1536"
-        else:
-            return "1024x1024"
 
 
 if __name__ == "__main__":

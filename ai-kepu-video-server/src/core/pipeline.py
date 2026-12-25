@@ -44,6 +44,9 @@ class VideoEditorPipeline:
             **Config.generation_config(),
             **(generation_options or {}),
         }
+        # Legacy projects and CLI runs must not switch accounts between frames.
+        if "image_connection" not in self.generation_options:
+            self.generation_options["image_connection"] = Config.image_snapshot()
         self.article_generator = ArticleGenerator(
             generation_config=self.generation_options
         )

@@ -1,0 +1,17 @@
+.image-selection, .image-selection label {
+  display: grid; min-width: 0; gap: 7px; grid-template-columns: minmax(0, 1fr);
+}
+.image-selection label > span {
+  color: var(--color-ink-muted); font-size: 12px; font-weight: 700;
+}
+.image-selection select {
+  width: 100%; min-width: 0; box-sizing: border-box; min-height: 40px;
+  padding: 8px 10px; border-radius: 9px; background: var(--color-surface);
+  border: 1px solid var(--color-border); color: var(--color-ink);
+  font: inherit; font-size: 13px; text-overflow: ellipsis;
+}
+.image-selection select:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.image-selection small {
+  color: var(--color-ink-muted); line-height: 1.55; font-size: 12px; overflow-wrap: anywhere;
+}
+.image-selection small[role=alert] { color: var(--color-orange-strong); }

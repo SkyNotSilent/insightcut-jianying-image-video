@@ -1,9 +1,7 @@
 import { isLlmProviderReady } from './llmProviderCatalog.js'
+import { AGNES_PRESET, normalizeImageConfig, validateImageConfig } from './imageConnections.js'
 
-export const AGNES_PRESET = {
-  api_url: 'https://apihub.agnes-ai.com/v1/images/generations',
-  model: 'agnes-image-2.1-flash',
-}
+export { AGNES_PRESET }
 
 export const MIMO_PRESET = {
   base_url: 'https://token-plan-sgp.xiaomimimo.com/v1',
@@ -90,13 +88,7 @@ export function normalizeConfig(config = {}) {
       protocol: source.llm?.protocol === 'anthropic' ? 'anthropic' : 'openai',
       provider_options: llmProviderOptions,
     },
-    image: {
-      ...(source.image || {}),
-      api_url: source.image?.api_url || '',
-      api_key: source.image?.api_key || '',
-      model: source.image?.model || '',
-      size: source.image?.size || 'auto',
-    },
+    image: normalizeImageConfig(source.image || {}),
     tts: {
       ...(source.tts || {}),
       provider,
@@ -168,7 +160,7 @@ export function buildModelPayload(type, config) {
   }
 }
 
-export function validateConfig(config, llmProvider = null) {
+export function validateLlmConfig(config, llmProvider = null) {
   const usesProviderMetadata = llmProvider?.id && llmProvider.id !== 'custom'
   if (usesProviderMetadata) {
     if (!isLlmProviderReady(config.llm, llmProvider)) {
@@ -189,9 +181,14 @@ export function validateConfig(config, llmProvider = null) {
     if (!config.llm.api_key.trim()) return '请输入生文 API Key'
   }
   if (!config.llm.model.trim()) return '请输入生文模型'
-  if (!config.image.api_url.trim()) return '请输入生图 API URL'
-  if (!config.image.api_key.trim()) return '请输入生图 API Key'
-  if (!config.image.model.trim()) return '请输入生图模型'
+  return ''
+}
+
+export function validateConfig(config, llmProvider = null) {
+  const llmIssue = validateLlmConfig(config, llmProvider)
+  if (llmIssue) return llmIssue
+  const imageIssue = validateImageConfig(config.image)
+  if (imageIssue) return imageIssue.message
 
   const validateMimo = () => {
     if (!config.tts.mimo.base_url.trim()) return '请输入小米 MiMo Base URL'

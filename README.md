@@ -154,7 +154,7 @@ https://github.com/user-attachments/assets/e4695fbc-2339-4102-b631-bcf61df63264
 7. 无需先生成 MP4 即可连续预览；需要时再生成完整视频预览，并在导出时复用同一文件。
 8. 导出完整视频、分镜素材包和剪映 / CapCut 草稿，三种交付互不替代。
 9. 使用生产模板保存画面、配音、字幕、并发和重试策略；多个项目运行时可通过全局任务胶囊切换查看。
-10. 在 API 配置页管理 LiteLLM 生文模型、Agnes 生图、豆包 TTS、小米 MiMo TTS 和本地克隆音色。
+10. 在 API 配置页管理 LiteLLM 生文模型、多账号生图连接、豆包 TTS、小米 MiMo TTS 和本地克隆音色。
 
 ## 从零开始使用
 
@@ -212,11 +212,11 @@ npm run dev
 打开 <http://localhost:2001/settings>：
 
 1. 在“生文模型”里选择服务商，填写该服务商要求的凭证。
-2. 选择内置模型，或点击“验证并同步”读取当前账号可用的生文模型。
-3. 填写 Agnes 生图 API Key，并检查图片尺寸。
+2. 选择推荐模型，或在支持查询的渠道点击「拉取模型」，再点「保存生文配置」。
+3. 在「生图模型」里填好地址和 API Key，拉取或手动填写模型，确认图片尺寸并点击“保存生图配置”。
 4. 启用豆包、MiMo 或两者，选择新任务默认使用的配音 Provider。
 5. 选择开放音色并试听；需要克隆音色时，进入 MiMo 配置完成授权确认和参考音频上传。
-6. 点击“保存配置”。密钥保存在本机配置中，不要把 `data/config.json`、`.env` 或截图中的凭证提交到 Git。
+6. 底部“保存配置”会保存全部设置。生文、生图也可用各自的按钮单独保存。密钥保存在本机配置中，不要把 `data/config.json`、`.env` 或截图中的凭证提交到 Git。
 
 ### 5. 完成第一次生成
 
@@ -236,16 +236,30 @@ npm run dev
 
 写入后的项目仍然保留独立的图片、配音、字幕、镜头顺序和时长，可以在剪映里继续修改。如果使用“下载草稿 ZIP”，需要先为它创建一个独立项目文件夹，再将 ZIP 内容完整解压到该文件夹并放入剪映草稿根目录。不要在剪映的“导入媒体”中选择 ZIP，那不会被识别为可编辑草稿。
 
+## 生图模型怎么配置
+
+1. 打开[设置页](http://localhost:2001/settings)的「生图模型」，点击「新增连接」，选择服务商并给连接起名。同一家服务商的个人账号、工作账号或不同模型可以各建一条连接。
+2. 确认 API 地址，填入 Key，点「拉取模型」。无需先保存或填写模型名。选择一个生图模型，核对尺寸，点「保存生图配置」。拉取只查询模型目录，保存只写本机配置。
+3. 渠道没提供模型目录时，可用内置推荐或直接输入模型 ID。列表会过滤渠道明确标注必须上传参考图的模型，并将用途不明的候选单独分组。部分渠道只能按模型名筛选，具体权限以账号开通情况为准。「试生成一张」需要确认，会发送一次可能计费的示例请求。
+4. 点「设为新项目默认」后记得保存。创建单个项目或批量预案时也可单独选连接。项目保存当时的模型和尺寸，修改默认连接不会改变已创建的任务。要切换，请在工作台的「全片设置 → 图片模型」中确认，已有图片会保留。
+
+| 服务商 | 地址与模型填写提示 |
+| --- | --- |
+| Agnes | 原有配置会自动识别，保留原模型、尺寸和 Key。同一 Key 共用每分钟 20 次的滚动限流。 |
+| OpenAI Images 或自定义 | 填写兼容的 `/v1` 根地址或完整生成地址，模型名按服务商要求填写。支持同步返回图片 URL 或 Base64。 |
+| OpenRouter | 选择「自定义（OpenAI 兼容）」，地址填 `https://openrouter.ai/api/v1`。从[生图目录](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)筛掉必填参考图或仅返回 SVG 的模型。建议选「自动匹配画幅」，部分模型不支持固定像素尺寸。 |
+| 阿里云百炼 Qwen-Image | 把预设地址中的 `{WorkspaceId}` 换成自己的工作空间 ID，按账号地域使用 [Images 兼容地址](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)。 |
+| 豆包 Seedream | 使用火山方舟 API Key，填写已开通的模型 ID 或推理接入点 ID。 |
+| Google Gemini | 使用 Gemini API Key 和支持生图的模型。保留原生地址里的 `{model}` 占位符，程序会自动替换。 |
+
+生图 Key 以明文保存在本机 `ai-kepu-video-server/data/config.json`，请妥善保管，升级前可备份旧文件。编辑时留空会沿用原 Key，输入新值可更换。更换服务商或地址后需重新输入 Key 或勾选清除。失败重试不会换账号。旧项目在指定连接前，每轮沿用当时的默认连接。如果原连接被删除或地址已更改，请在项目内重新选择。
+
 ## 生文模型怎么配置
 
-生文调用由 LiteLLM 统一管理。普通配置不再要求先理解协议、Base URL 和模型 ID：先选择服务商，再选择模型即可。
-
-- 服务商和模型都是可搜索选择器。
-- 选择已知服务商后，项目会给出相应的连接字段、默认地址和推荐模型。
-- “验证并同步”会把账号实际可用模型合并到同一个模型选择器，不会再出现第二个需要手工抄写的输入框。
-- 同步结果只保留生文模型；图片、ASR、TTS、VoiceClone 和 VoiceDesign 等模型不会混进生文列表。
-- 已保存但暂时不在目录中的历史模型仍会保留，目录更新不会偷偷替换现有配置。
-- OpenAI-compatible 和 Anthropic-compatible 的自定义接口仍然可用，Base URL、协议和模型 ID 放在高级配置中。
+1. 打开[生文模型设置](http://localhost:2001/settings#settings-llm)。服务商菜单优先列出智谱 GLM、OpenAI、Anthropic、Kimi（月之暗面）、小米 MiMo、MiniMax 和 DeepSeek。输入品牌名、别名或服务商 ID 可以搜索完整 LiteLLM 目录。
+2. 选好服务商和适用站点，填写 API Key。小米支持按量付费和 Token Plan，智谱、Kimi、MiniMax 可选择中国大陆或国际站。切换站点后需重新输入 Key。
+3. 选择推荐模型，或在支持账号目录的渠道点「拉取模型」。已保存的历史模型会保留。点「保存生文配置」只保存当前服务商，无需先填生图和配音。
+4. 使用转发服务时，在「自定义接口」中选择「OpenAI 兼容」或「Anthropic 兼容」，填写服务商提供的地址、Key 和原始模型 ID。OpenAI 兼容地址通常以 `/v1` 结尾。Anthropic 兼容地址填写到 `/v1/messages` 之前。两种协议在本页各自保留草稿，刷新后仅恢复上次保存的配置。
 
 API Key 只用于当前本地服务连接。请不要把密钥写进 README、Issue、截图或任何会被推送到远端的文件。
 
@@ -306,7 +320,7 @@ MiMo 通过 OpenAI 兼容的 Chat Completions 形式返回音频，不使用常�
 | 后端 | FastAPI、Python 3.11 |
 | 数据库 | 本地 SQLite |
 | 生文 | LiteLLM Provider Registry，兼容 OpenAI / Anthropic 协议 |
-| 生图 | Agnes Image 2.1 Flash，OpenAI-compatible Images API |
+| 生图 | Agnes、OpenAI Images 及兼容接口、阿里云百炼 Qwen-Image、豆包 Seedream、Google Gemini |
 | 配音 | 豆包 TTS、小米 MiMo TTS、MiMo VoiceClone |
 | 视频 | FFmpeg、imageio-ffmpeg |
 | 剪映草稿 | pyJianYingDraft |

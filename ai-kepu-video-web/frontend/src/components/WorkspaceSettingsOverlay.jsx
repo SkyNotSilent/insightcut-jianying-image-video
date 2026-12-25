@@ -34,6 +34,7 @@ export function WorkspaceSettingsOverlay({ open, onClose, children }) {
 
     const handleKeyDown = event => {
       if (event.key === 'Escape') {
+        if (event.target.closest?.('[role="combobox"][aria-expanded="true"]')) return
         event.preventDefault()
         closeRef.current?.()
         return

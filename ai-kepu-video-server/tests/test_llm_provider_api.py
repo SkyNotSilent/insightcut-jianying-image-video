@@ -119,6 +119,7 @@ def test_custom_anthropic_sync_uses_messages_provider_headers():
                     "anthropic-version": "2023-06-01",
                 },
                 "timeout": 20,
+                "allow_redirects": False,
             },
         )
     ]
@@ -139,7 +140,7 @@ def test_ollama_sync_reads_tags_without_api_key():
     assert calls == [
         (
             "http://localhost:11434/api/tags",
-            {"headers": {"Accept": "application/json"}, "timeout": 20},
+            {"headers": {"Accept": "application/json"}, "timeout": 20, "allow_redirects": False},
         )
     ]
     assert result["models"][0]["id"] == "ollama/qwen3:8b"
@@ -444,7 +445,7 @@ def test_provider_routes_return_catalog_fallback_and_404():
 
 def test_refresh_route_maps_unsupported_provider_to_400():
     with pytest.raises(HTTPException) as error:
-        asyncio.run(routes.refresh_llm_provider_models("deepseek", {}))
+        asyncio.run(routes.refresh_llm_provider_models("bedrock", {}))
 
     assert error.value.status_code == 400
     assert error.value.detail == "该生文服务商不支持同步模型列表"
@@ -569,3 +570,20 @@ def test_legacy_config_models_delegates_to_custom_and_keeps_raw_model_ids(
         "models_url": "https://image.test/v1/models",
         "models": [{"id": "agnes-image-2.1-flash", "label": "Agnes Image"}],
     }
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_discovery_does_not_block_the_api_event_loop(legacy, monkeypatch):
+    import threading
+
+    caller = threading.get_ident()
+    worker = []
+
+    def fake_refresh(provider_id, payload):
+        worker.append(threading.get_ident())
+        return {"models_url": "https://local.invalid/models", "models": []}
+
+    monkeypatch.setattr(routes, "refresh_provider_models", fake_refresh)
+    call = routes.fetch_config_models({}) if legacy else routes.refresh_llm_provider_models("openai", {})
+    asyncio.run(call)
+    assert worker and worker[0] != caller

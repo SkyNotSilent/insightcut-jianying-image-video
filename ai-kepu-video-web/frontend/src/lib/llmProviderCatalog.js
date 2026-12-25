@@ -5,8 +5,8 @@ const PROVIDER_GROUPS = [
 ]
 
 const MODEL_GROUPS = [
+  { key: 'account', label: '当前账号返回的模型' },
   { key: 'recommended', label: '推荐模型' },
-  { key: 'account', label: '当前账号可用' },
   { key: 'catalog', label: '其他内置模型' },
   { key: 'historical', label: '当前配置 / 历史模型' },
 ]
@@ -69,8 +69,8 @@ export function fallbackProviders(currentLlm = {}) {
     group: 'all',
     connection_mode: 'custom',
     compatibility_protocol: protocol,
-    default_base_url: providerId === 'custom' ? currentLlm?.base_url || '' : '',
-    recommended_model: providerId === 'custom' ? currentLlm?.model || '' : '',
+    default_base_url: '',
+    recommended_model: '',
     credential_fields: [
       { id: 'base_url', label: 'Base URL', required: true, secret: false },
       { id: 'api_key', label: 'API Key', required: true, secret: true },
@@ -93,6 +93,34 @@ export function fallbackProviders(currentLlm = {}) {
     supports_live_models: false,
     config_status: 'advanced',
   }, custom] })
+}
+
+const PRIMARY_PROVIDERS = ['zai', 'openai', 'anthropic', 'moonshot', 'mimo', 'minimax', 'deepseek']
+
+export function providerDraftKey(id, protocol) {
+  return id === 'custom' ? 'custom:' + (protocol === 'anthropic' ? 'anthropic' : 'openai') : id
+}
+
+export function providerMenuGroups(providers) {
+  const byId = new Map(providers.map(provider => [provider.id, provider]))
+  const custom = byId.get('custom')
+  const compatible = custom ? ['OpenAI', 'Anthropic'].map(name => {
+    const protocol = name.toLowerCase()
+    return {
+      ...custom,
+      name: name + ' 兼容',
+      aliases: ['自定义', '兼容接口'],
+      optionKey: 'provider:' + providerDraftKey('custom', protocol),
+      compatibility_protocol: protocol,
+      default_base_url: '',
+      recommended_model: '',
+    }
+  }) : []
+  return [
+    { key: 'official', label: '常用官方服务商', items: PRIMARY_PROVIDERS.map(id => byId.get(id)).filter(Boolean) },
+    { key: 'compatible', label: '自定义接口', items: compatible },
+    { key: 'more', label: '其他服务商', items: providers.filter(item => item.id !== 'custom' && !PRIMARY_PROVIDERS.includes(item.id)) },
+  ]
 }
 
 export function providerGroups(providers = [], query = '') {
@@ -169,6 +197,7 @@ export function mergeProviderModels(local = [], account = [], currentModel = '',
 
   const rank = model => {
     if (model.historical) return 3
+    if (model.id === recommendedId) return -1
     if (model.recommended || model.sources.includes('recommended')) return 0
     if (model.sources.includes('account')) return 1
     return 2
@@ -203,8 +232,8 @@ export function modelGroups(models = [], query = '') {
   const groupKey = model => {
     const sources = modelSources(model.sources)
     if (model.historical) return 'historical'
-    if (model.recommended || sources.includes('recommended')) return 'recommended'
     if (sources.includes('account')) return 'account'
+    if (model.recommended || sources.includes('recommended')) return 'recommended'
     return 'catalog'
   }
 
@@ -240,7 +269,7 @@ export function applyProviderPreset(_currentLlm = {}, provider = {}) {
   return {
     provider: provider.id,
     protocol: provider.compatibility_protocol || 'openai',
-    base_url: provider.default_base_url || '',
+    base_url: provider.preset_base_url || provider.default_base_url || '',
     api_key: '',
     model: provider.recommended_model || '',
     provider_options: {},
@@ -252,9 +281,9 @@ export function switchProviderDraft(drafts = {}, currentLlm = {}, provider = {})
     Object.entries(drafts || {}).map(([providerId, draft]) => [providerId, cloneLlm(draft)]),
   )
   const currentProvider = String(currentLlm?.provider || '').trim()
-  if (currentProvider) nextDrafts[currentProvider] = cloneLlm(currentLlm)
+  if (currentProvider) nextDrafts[providerDraftKey(currentProvider, currentLlm.protocol)] = cloneLlm(currentLlm)
 
-  const restored = nextDrafts[provider.id]
+  const restored = nextDrafts[providerDraftKey(provider.id, provider.compatibility_protocol)]
   const llm = restored ? cloneLlm(restored) : applyProviderPreset(currentLlm, provider)
   return {
     drafts: nextDrafts,
@@ -276,7 +305,8 @@ export function buildProviderRefreshPayload(llm = {}, provider = {}) {
   return {
     provider: provider.id || llm.provider || 'custom',
     protocol: llm.protocol || provider.compatibility_protocol || 'openai',
-    base_url: llm.base_url || provider.default_base_url || '',
+    base_url: llm.base_url || (provider.id === 'custom' || provider.endpoint_options?.length
+      ? '' : provider.default_base_url || ''),
     api_key: llm.api_key || '',
     model: llm.model || '',
     provider_options: providerOptions,

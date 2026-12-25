@@ -1,14 +1,16 @@
+from collections import deque
 from pathlib import Path
-import base64
-from types import SimpleNamespace
 
 import pytest
 import requests
 
-from src.api.error_model import ClassifiedError
+from src.api.error_model import ClassifiedError, ErrorCode, make_safe_error
 from src.config import Config
 from src.media import image_generator
 from src.media.image_generator import ImageGenerator
+
+
+PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 
 def test_image_retry_delay_uses_configured_interval_for_regular_failures():
@@ -22,7 +24,7 @@ def test_image_retry_delay_uses_configured_interval_for_regular_failures():
 def test_image_retry_delay_prefers_provider_retry_after_for_rate_limits():
     generator = object.__new__(ImageGenerator)
     generator.retry_interval_seconds = 7
-    response = SimpleNamespace(status_code=429, headers={"retry-after": "11"})
+    response = make_safe_error(ErrorCode.RATE_LIMIT, http_status=429, retry_after_seconds=11)
 
     assert generator._retry_delay(response, attempt=2) == 11
 
@@ -35,31 +37,33 @@ def test_image_rate_limiter_allows_measured_eight_request_burst(monkeypatch):
     generator = object.__new__(ImageGenerator)
 
     for _ in range(8):
-        generator._wait_for_rate_limit()
+        generator._wait_for_rate_limit(1)
 
-    assert len(image_generator._IMAGE_REQUEST_TIMESTAMPS) == 8
+    assert len(image_generator._IMAGE_REQUEST_TIMESTAMPS[1]) == 8
     assert sleeps == []
 
 
 def test_image_rate_limiter_waits_after_twenty_requests_in_rolling_minute(monkeypatch):
     image_generator._IMAGE_REQUEST_TIMESTAMPS.clear()
-    image_generator._IMAGE_REQUEST_TIMESTAMPS.extend([100.0] * 20)
+    image_generator._IMAGE_REQUEST_TIMESTAMPS[1] = deque([100.0] * 20)
     now = [100.0]
     sleeps = []
 
     monkeypatch.setattr(image_generator.time, "monotonic", lambda: now[0])
 
     def advance(seconds):
+        assert not image_generator._RATE_LIMIT_LOCK.locked()
+        generator._wait_for_rate_limit(2)
         sleeps.append(seconds)
         now[0] += seconds
 
     monkeypatch.setattr(image_generator.time, "sleep", advance)
     generator = object.__new__(ImageGenerator)
 
-    generator._wait_for_rate_limit()
+    generator._wait_for_rate_limit(1)
 
     assert sleeps == [60.0]
-    assert list(image_generator._IMAGE_REQUEST_TIMESTAMPS) == [160.0]
+    assert list(image_generator._IMAGE_REQUEST_TIMESTAMPS[1]) == [160.0]
 
 
 def test_image_401_is_wrapped_as_safe_auth_error(tmp_path, monkeypatch):
@@ -89,7 +93,7 @@ def test_image_401_is_wrapped_as_safe_auth_error(tmp_path, monkeypatch):
         classmethod(lambda cls: {"retry_count": 0, "retry_interval_seconds": 1}),
     )
     monkeypatch.setattr(image_generator.requests, "post", lambda *_args, **_kwargs: UnauthorizedResponse())
-    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self: None)
+    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self, key: None)
     generator = ImageGenerator(str(tmp_path))
 
     with pytest.raises(ClassifiedError) as exc_info:
@@ -136,16 +140,15 @@ def test_content_policy_rejection_uses_safe_fallback_without_sleep(tmp_path, mon
             {
                 "data": [
                     {
-                        "b64_json": base64.b64encode(
-                            b"\x89PNG\r\n\x1a\npolicy-fallback"
-                        ).decode()
+                        "b64_json": PNG_B64
                     }
                 ]
             },
         ),
     ]
 
-    def fake_post(_url, *, headers, json, timeout):
+    def fake_post(_url, *, headers, json, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append(dict(json))
         return responses.pop(0)
 
@@ -165,7 +168,7 @@ def test_content_policy_rejection_uses_safe_fallback_without_sleep(tmp_path, mon
     )
     monkeypatch.setattr(image_generator.requests, "post", fake_post)
     monkeypatch.setattr(image_generator.time, "sleep", sleeps.append)
-    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self: None)
+    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self, key: None)
 
     generator = ImageGenerator(str(tmp_path))
     path = generator.generate(
@@ -222,7 +225,7 @@ def test_non_retryable_bad_request_is_not_replayed(tmp_path, monkeypatch):
         return BadRequestResponse()
 
     monkeypatch.setattr(image_generator.requests, "post", fake_post)
-    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self: None)
+    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self, key: None)
     generator = ImageGenerator(str(tmp_path))
 
     with pytest.raises(ClassifiedError) as exc_info:
@@ -246,9 +249,7 @@ def test_agnes_text_to_image_payload_uses_supported_shape(tmp_path, monkeypatch)
         def json(self):
             return {
                 "data": [{
-                    "b64_json": base64.b64encode(
-                        b"\x89PNG\r\n\x1a\nagnes-payload"
-                    ).decode()
+                    "b64_json": PNG_B64
                 }]
             }
 
@@ -268,12 +269,13 @@ def test_agnes_text_to_image_payload_uses_supported_shape(tmp_path, monkeypatch)
         classmethod(lambda cls: {"retry_count": 0, "retry_interval_seconds": 1}),
     )
 
-    def fake_post(_url, *, headers, json, timeout):
+    def fake_post(_url, *, headers, json, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append(dict(json))
         return SuccessResponse()
 
     monkeypatch.setattr(image_generator.requests, "post", fake_post)
-    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self: None)
+    monkeypatch.setattr(ImageGenerator, "_wait_for_rate_limit", lambda self, key: None)
 
     ImageGenerator(str(tmp_path)).generate(
         "safe prompt", width=1920, height=1080

@@ -102,20 +102,19 @@ npm run dev
 - **模型 ID**：已知服务商的模型保存为 LiteLLM 规范 ID（如 `deepseek/deepseek-chat`、`openai/mimo-v2.5-pro`），不使用 UI 显示名称作为运行参数。
 - **自定义兼容接口**：`protocol` / `base_url` / `model` 仍可编辑，用于自定义 OpenAI-compatible 或 Anthropic-compatible 端点及旧配置兼容。
 - **Provider Registry**：默认目录来自当前安装的 LiteLLM 本地元数据，并合并项目覆盖与 MiMo 等扩展；账号可用模型的在线同步是可选能力，失败不影响本地目录和已选模型。
+- 服务商选择器优先展示智谱、OpenAI、Anthropic、Kimi、小米、MiniMax、DeepSeek 和两类自定义接口。官方推荐与站点见 `src/text/provider_catalog.py`。新建时用 `preset_base_url`，旧配置与历史 ID 继续沿用原值。自定义模型同步保留渠道原始 ID，运行时外层前缀仅用于选择 LiteLLM 协议。
 - **凭证安全**：不得记录 API Key、Authorization header、provider secret 字段、完整凭证对象或模型同步请求数据。
 - **核心文件**：`src/text/generator.py` 的 `_call_api()` 方法
 
 ### 生图模块
 
-使用 **Agnes Image 2.1 Flash**，OpenAI 兼容 images/generations 接口：
-
-- **API URL**：`https://apihub.agnes-ai.com/v1/images/generations`
-- **模型**：`agnes-image-2.1-flash`
-- **价格**：当前免费
-- **配置方式**：`api_url` + `api_key` + `model`
-- **核心文件**：`src/media/image_generator.py`
-- **请求格式注意**：Agnes 的 `response_format` 必须放在 `extra_body.response_format`，不能放在请求体顶层
-- **免费限速注意**：2026-08-18 使用当前免费账号实测，8 路瞬时请求全部成功，但滚动一分钟累计成功 20 次后继续请求会返回 429；`IMAGE_CONCURRENCY` 默认 `8`，项目内按滚动 60 秒最多 20 次请求节流，遇到 429 按 `retry-after` 或 60 秒等待后重试
+- 支持 Agnes、OpenAI Images 及兼容接口、阿里云百炼 Qwen-Image、豆包 Seedream 和 Google Gemini。模型与地址可以自定义。服务商目录、配置迁移和项目选择见 `src/image_connections.py`，请求与响应转换见 `src/media/image_protocols.py`，执行和重试见 `src/media/image_generator.py`。
+- `image.connections` 为多连接列表，`image.default_connection_id` 指定默认连接。旧的 `api_url`、`api_key`、`model`、`size` 和 `SEEDREAM_*` 配置仍可读。Agnes 默认使用 `https://apihub.agnes-ai.com/v1/images/generations` 和 `agnes-image-2.1-flash`。
+- 每条连接独立保存生图密钥。读取与保存响应只返回生图密钥是否已配置。留空保留原密钥，修改地址或服务商须重新输入或明确清除。禁止将生图密钥写入任务、模板、日志和错误信息，禁止自动切换账号重试。
+- 新任务和批次创建时固定连接、模型、尺寸和地址指纹，模板仅引用连接 ID。旧项目未绑定时每轮使用当时的默认连接。工作台显式切换只影响后续生图。原连接被删除或更换地址时须重新选择，不影响已有素材和只补配音。
+- 百炼使用带工作空间 ID 的 Images 兼容地址。Gemini 使用原生 `generateContent` 和 `x-goog-api-key`。保存配置不调用服务商，试生成须确认已保存的配置版本，仅发送一次生成请求。
+- 生图目录通过 `POST /ai/native/video/kepu/config/image-models` 查询，见 `src/media/image_models.py`。未保存的 Key 可直接使用，复用本机密钥须匹配连接 ID、服务商、地址和配置版本。只读同源目录，不跟随重定向，不试生成。无法确认类型时分组显示，始终保留手填入口。
+- Agnes 的 `response_format` 必须放在 `extra_body.response_format`。默认 `IMAGE_CONCURRENCY` 为 8，Agnes 同一 Key 在滚动 60 秒内最多发出 20 个请求，429 优先按 `Retry-After` 等待，缺省为 60 秒。
 - **统一重试策略**：`GENERATION_RETRY_COUNT` 控制额外重试次数（0–5，默认 2），`GENERATION_RETRY_INTERVAL_SECONDS` 控制普通失败的基础等待秒数（1–60，默认 5）并按尝试次数递增；HTTP 429 仍优先遵循服务商 `Retry-After`
 
 ### TTS 模块

@@ -93,6 +93,36 @@ export function deleteVoiceClone(cloneId) {
   })
 }
 
+export function getImageConnections() {
+  return request({
+    url: '/ai/native/video/kepu/config/image-connections',
+    method: 'get',
+    suppressToast: true,
+  })
+}
+
+export function fetchImageModels(data, signal) {
+  return request({
+    url: '/ai/native/video/kepu/config/image-models',
+    method: 'post',
+    data,
+    signal,
+    timeout: 30000,
+    suppressToast: true,
+  })
+}
+
+export function trialImageConnection(connectionId, revision) {
+  return request({
+    url: '/ai/native/video/kepu/config/test-image',
+    method: 'post',
+    data: { connection_id: connectionId, revision, confirmed: true },
+    timeout: 240000,
+    responseType: 'blob',
+    suppressToast: true,
+  })
+}
+
 export function getConfig() {
   return request({
     url: '/ai/native/video/kepu/config',
@@ -137,7 +167,7 @@ export const getLlmProviderModels = providerId => request({
 
 export const refreshLlmProviderModels = (providerId, data) => request({
   url: `/ai/native/video/kepu/config/llm-providers/${providerId}/models/refresh`,
-  method: 'post', data, timeout: 30000
+  method: 'post', data, timeout: 30000, suppressToast: true
 })
 
 export function testTtsConfig(data) {

@@ -55,6 +55,26 @@ test('model groups put account availability before catalog-only models', () => {
   assert.deepEqual(grouped.map(group => group.key), ['account', 'catalog'])
 })
 
+test('the menu puts the current account first and groups remaining presets with the default on top', () => {
+  const local = [
+    { id: 'older', recommended: true, sources: ['project'] },
+    { id: 'newer', recommended: true, sources: ['project'] },
+    { id: 'also-on-account', recommended: true, sources: ['catalog'] },
+    { id: 'other', sources: ['catalog'] },
+  ]
+  const account = [
+    { id: 'also-on-account', sources: ['account'] },
+    { id: 'exclusive', sources: ['account'] },
+  ]
+  const groups = modelGroups(mergeProviderModels(local, account, 'old-config', 'newer'))
+  assert.deepEqual(groups.map(group => [group.key, group.items.map(item => item.id)]), [
+    ['account', ['also-on-account', 'exclusive']],
+    ['recommended', ['newer', 'older']],
+    ['catalog', ['other']],
+    ['historical', ['old-config']],
+  ])
+})
+
 test('provider fallback keeps the current connection and custom escape hatch', () => {
   const providers = fallbackProviders({
     provider: 'legacy-gateway',
@@ -317,4 +337,9 @@ test('provider responses apply only to the current load, request, and provider',
   assert.equal(isCurrentProviderRequest(request, { ...request, loadGeneration: 4 }), false)
   assert.equal(isCurrentProviderRequest(request, { ...request, requestId: 9 }), false)
   assert.equal(isCurrentProviderRequest(request, { ...request, providerId: 'deepseek' }), false)
+})
+
+test('custom sync never recovers an old site from fallback provider metadata', () => {
+  const [provider] = fallbackProviders({ provider: 'custom', base_url: 'https://previous.test' })
+  assert.equal(buildProviderRefreshPayload({ provider: 'custom', base_url: '' }, provider).base_url, '')
 })

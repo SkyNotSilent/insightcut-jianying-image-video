@@ -1,0 +1,4 @@
+Provider logos are unmodified SVGs from @lobehub/icons-static-svg 1.107.0.
+https://github.com/lobehub/lobe-icons
+Copyright (c) 2023 LobeHub. Distributed under the MIT license in LICENSE.
+All trademarks are the property of their respective owners.

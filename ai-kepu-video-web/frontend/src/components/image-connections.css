@@ -1,0 +1,136 @@
+.image-connections {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 20px;
+  color: var(--color-ink-soft);
+  font-size: 13px;
+}
+
+.image-connection-toolbar, .image-connection-bar, .image-connection-error { grid-column: 1 / -1; }
+.image-connection-toolbar, .image-connection-toolbar > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.image-connection-toolbar { justify-content: space-between; }
+.image-connection-tools { margin: -6px 0; }
+.image-connection-tools strong { font-weight: 600; }
+.image-connection-tools .button {
+  background: transparent;
+  border: 0;
+  padding: 3px 0 3px 8px;
+  min-height: 34px;
+  color: var(--color-accent-strong);
+}
+.image-connection-tools .image-connection-delete { color: var(--color-ink-muted); }
+.image-connection-tools .image-connection-delete:hover:not(:disabled), .image-connection-error { color: var(--color-danger); }
+.image-connection-error { margin: 0; }
+.image-connection-bar {
+  min-width: 0;
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+.image-connection-list {
+  min-width: 0;
+  flex: 1 1 0;
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  margin: -2px;
+  scrollbar-width: thin;
+}
+
+.image-connection-list button, .image-add {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 11px;
+  width: min(238px, 100%);
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 11px;
+  text-align: left;
+  background: var(--color-surface-raised);
+  color: var(--color-ink);
+  cursor: pointer;
+}
+.image-connection-list .provider-icon { grid-row: 1 / 3; align-self: center; width: 24px; height: 24px; }
+.image-connection-bar button:is(:hover, :focus-visible) { border-color: var(--color-accent); }
+.image-connection-list button[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent-soft) 65%, var(--color-surface));
+}
+.image-connection-bar .image-add {
+  display: flex;
+  width: auto;
+  margin-bottom: 4px;
+  white-space: nowrap;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  color: var(--color-ink-soft);
+  gap: 6px;
+  padding: 12px 16px;
+  font-weight: 550;
+}
+.image-connection-list span {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: center;
+}
+.image-connection-list b {
+  flex: none;
+  color: var(--color-accent-strong);
+  font-size: 11px;
+  font-weight: 500;
+}
+.image-connection-list :is(strong, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.image-connection-list strong { font-size: 14px; font-weight: 600; }
+.image-connection-list small, .image-key-clear { color: var(--color-ink-muted); font-size: 12px; }
+.image-key-clear {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  width: fit-content;
+  font-weight: 450;
+  cursor: pointer;
+}
+.image-key-clear input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+.image-connections .image-model-picker,
+.image-connections .image-model-picker + label { grid-column: 1 / -1; }
+@media (min-width: 1040px) {
+  .image-connections .image-model-picker { grid-column: 1; }
+  .image-connections .image-model-picker + label { grid-column: 2; }
+  .image-model-picker .provider-combobox-list { width: max(100%, 330px); }
+}
+@media (max-width: 766px) {
+  .image-connections { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .image-connection-list button { width: min(218px, 100%); }
+  .image-connection-bar .image-add { width: auto; padding-inline: 10px; }
+  .image-connection-tools > strong { display: none; }
+  .image-connection-tools > span { justify-content: flex-end; width: 100%; }
+}
+@media (max-width: 420px) {
+  .image-connection-list button { padding-inline: 9px; gap: 4px 7px; }
+  .image-connection-bar .image-add { flex-direction: column; gap: 2px; font-size: 12px; padding: 6px; }
+}

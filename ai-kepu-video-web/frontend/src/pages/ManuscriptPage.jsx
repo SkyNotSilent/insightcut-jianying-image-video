@@ -1,4 +1,5 @@
 import { BatchComposer } from './BatchComposer'
+import { ImageConnectionSelect } from '../components/ImageConnectionSelect'
 export { parseTopics } from './batchDraft'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, ClipboardPaste, FileStack, FileUp, Sparkles } from 'lucide-react'
@@ -337,6 +338,8 @@ export function ManuscriptPage() {
 
           <section className="manuscript-settings-section" aria-labelledby="visual-preset-heading">
             <header className="manuscript-settings-heading"><span>02</span><h3 id="visual-preset-heading">生产预设</h3></header>
+            <ImageConnectionSelect value={draft.generation_options?.image_connection_id} disabled={starting}
+              onChange={id => patchDraft({ generation_options: { ...draft.generation_options, image_connection_id: id || undefined } })} />
             <fieldset className="control-group"><legend>画面风格</legend><div className="style-thumbnail-grid">{visualStyles.map(style => <VisualStyleCard key={style.value} style={style} selected={draft.visual_style === style.value} onSelect={value => patchDraft({ visual_style: value })} />)}</div></fieldset>
             <fieldset className="control-group"><legend>视频比例</legend><div className="segmented-control">{ratioOptions.map(ratio => <button type="button" key={ratio} className={draft.ratio === ratio ? 'is-selected' : ''} onClick={() => patchDraft({ ratio })}>{ratio}</button>)}</div></fieldset>
             <label className="field-label">创作风格<select value={draft.text_style || '知识科普'} onChange={event => patchDraft({ text_style: event.target.value })}>{textStyles.map(style => <option key={style}>{style}</option>)}</select></label>

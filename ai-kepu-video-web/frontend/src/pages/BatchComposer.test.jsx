@@ -2,8 +2,28 @@ import {render,screen,fireEvent,waitFor} from '@testing-library/react'
 import {MemoryRouter} from 'react-router'
 import {BatchComposer} from './BatchComposer'
 import * as api from '../api/task'
-vi.mock('../api/task',()=>({createBatch:vi.fn(),createProductionTemplate:vi.fn(),extractDocumentText:vi.fn(),listProductionTemplates:vi.fn(),getVoices:vi.fn(),getConfig:vi.fn(),previewVoice:vi.fn()}))
+vi.mock('../api/task',()=>({createBatch:vi.fn(),createProductionTemplate:vi.fn(),extractDocumentText:vi.fn(),listProductionTemplates:vi.fn(),getVoices:vi.fn(),getConfig:vi.fn(),previewVoice:vi.fn(),getImageConnections:vi.fn().mockResolvedValue({connections:[]})}))
 beforeEach(()=>{localStorage.clear();vi.clearAllMocks();api.listProductionTemplates.mockResolvedValue({items:[]});api.getVoices.mockResolvedValue([]);api.getConfig.mockResolvedValue({});api.createBatch.mockResolvedValue({batch_id:'new'})})
+it('submits only the selected image connection ID, never a credential or endpoint', async () => {
+  api.getImageConnections.mockResolvedValueOnce({
+    default_connection_id: 'a',
+    connections: [
+      { id: 'a', name: '个人', provider: 'agnes', model: 'agnes-image', has_api_key: true },
+      { id: 'b', name: '工作室', provider: 'gemini', model: 'gemini-image', has_api_key: true },
+    ],
+  })
+  render(<MemoryRouter><BatchComposer onModeChange={()=>{}}/></MemoryRouter>)
+  await screen.findByRole('option', { name: /工作室.*gemini-image/ })
+  fireEvent.change(screen.getByLabelText('生图连接'), { target: { value: 'b' } })
+  fireEvent.change(screen.getByLabelText('批量主题，每行一个'), { target: { value: '甲\n乙' } })
+  fireEvent.click(screen.getByRole('button', { name: '创建 2 个预案' }))
+  await waitFor(() => expect(api.createBatch).toHaveBeenCalled())
+  const options = api.createBatch.mock.calls[0][0].generation_options
+  expect(options.image_connection_id).toBe('b')
+  expect(JSON.stringify(options)).not.toMatch(/gemini-image|api_key|api_url/)
+  expect(JSON.stringify(localStorage)).not.toMatch(/gemini-image|api_key|api_url/)
+})
+
 it('submits three multiline scripts unchanged, without consulting single-project settings',async()=>{
  localStorage.setItem('insightcut:last-tts-options',JSON.stringify({speed_level:'fast'}))
  render(<MemoryRouter><BatchComposer onModeChange={()=>{}}/></MemoryRouter>)

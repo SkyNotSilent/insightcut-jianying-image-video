@@ -1,4 +1,5 @@
 import './plan-preset-fields.css'
+import { ImageConnectionSelect } from './ImageConnectionSelect'
 import { useEffect, useRef, useState } from 'react'
 import { getVoices, previewVoice, getConfig } from '../api/task'
 import { visualStyles, textStyles, ratioOptions } from '../utils/projectDrafts'
@@ -19,6 +20,8 @@ export function PlanPresetFields({value,onChange,theme=true,disabled=false}) {
   const listen=async()=>{setError('');try {const r=await previewVoice({voice_type:value.voice_type,tts_options:value.tts_options});setPreview(r.audio_url||r.preview_url||r.url||'')}catch{setError('试听失败，请检查音色及配音配置')}}
   return <div className="plan-preset-fields">
     {select('创作风格','text_style',textStyles)}{select('画面风格','visual_style',visualStyles)}{select('视频比例','ratio',ratioOptions)}
+    <ImageConnectionSelect value={value.generation_options?.image_connection_id} disabled={disabled}
+      onChange={id => nested('generation_options', 'image_connection_id', id || undefined)} />
     {theme&&<label className="field"><span>目标字数（0 为自动）</span><input type="number" min="0" max="2000" disabled={disabled} value={value.length??300} onChange={e=>patch('length',Number(e.target.value))}/></label>}
     <label className="field"><span>配音音色</span><select disabled={disabled} value={value.voice_type||''} onChange={e=>patch('voice_type',e.target.value)}><option value="">系统默认音色（创建时保存）</option>{voices.map(v=><option key={v.id||v.voice_type} value={v.id||v.voice_type}>{v.name||v.display_name||v.id}</option>)}</select></label>
     <button type="button" disabled={!value.voice_type||disabled} onClick={listen}>试听当前音色</button>{preview&&<audio controls src={preview}/>}{error&&<p role="alert">{error}</p>}

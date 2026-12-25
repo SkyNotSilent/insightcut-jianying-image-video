@@ -8,6 +8,154 @@ async function readBatch(request, batchId) {
   return response.json()
 }
 
+test('common providers, separate protocol drafts and image model discovery work on desktop and mobile', async ({ page }) => {
+  const configUrl = apiBaseUrl + '/config'
+  const readConfig = async () => (await page.request.get(configUrl)).json()
+  const previous = await readConfig()
+  const key = 'fixture-image-catalog'
+  let trialRequests = 0
+  const requests = []
+  page.on('request', request => {
+    if (request.url().endsWith('/config/test-image')) trialRequests += 1
+  })
+  // The full-stack test server rejects all outbound provider HTTP.
+  await page.route('**/config/image-models', async route => {
+    requests.push(route.request().postDataJSON())
+    await route.fulfill({ json: {
+      models: [{ id: 'vendor/image-v2', label: 'Studio Image' }],
+      unverified_models: [{ id: 'deployment-7', label: 'Deployment 7' }],
+      truncated: false,
+    } })
+  })
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 860 })
+    await page.goto('/settings')
+    const text = page.getByRole('group', { name: '生文连接' })
+    const provider = text.getByRole('combobox', { name: '生文服务商' })
+    await provider.click()
+    const menu = text.getByRole('listbox')
+    await expect(menu.getByRole('group', { name: '常用官方服务商' }).getByRole('option')).toHaveText([
+      '智谱 GLM', 'OpenAI', 'Anthropic', /Kimi/, '小米 MiMo', 'MiniMax', 'DeepSeek',
+    ])
+    await expect(menu.getByRole('option', { name: 'Anthropic 兼容' })).toBeInViewport()
+    await provider.fill('月之暗面')
+    await provider.press('ArrowDown')
+    await provider.press('Enter')
+    await expect(provider).toHaveValue(/Kimi/)
+    await provider.click()
+    await menu.getByRole('option', { name: 'OpenAI 兼容' }).click()
+    await text.getByLabel('API 地址').fill('https://gateway.invalid/v1')
+    await text.getByLabel('生文 API Key').fill('fixture-text')
+    await provider.click()
+    await menu.getByRole('option', { name: 'Anthropic 兼容' }).click()
+    await expect(text.getByLabel('生文 API Key')).toHaveValue('')
+    await expect(text.getByLabel('API 地址')).toHaveValue('')
+
+    await page.getByRole('link', { name: '生图模型' }).click()
+    const images = page.getByRole('group', { name: '生图连接' })
+    await images.getByRole('button', { name: '新增连接' }).click()
+    await images.getByRole('combobox', { name: '生图服务商' }).selectOption('custom')
+    await images.getByLabel('API 地址').fill('https://gateway.invalid/v1')
+    await images.getByLabel('生图 API Key').fill(key)
+    const model = images.getByRole('combobox', { name: '模型名称' })
+    const fetch = images.getByRole('button', { name: '拉取模型' })
+    await fetch.click()
+    await expect(images.getByRole('group', { name: /未标注/ })).toContainText('Deployment 7')
+    await expect(model).toHaveValue('')
+    expect((await readConfig()).revision).toBe(previous.revision)
+    await images.getByRole('option', { name: /Studio Image/ }).click()
+    await expect(model).toHaveValue('vendor/image-v2')
+    await images.getByRole('button', { name: '保存生图配置' }).click()
+    await expect(images.getByLabel('生图 API Key')).toHaveValue('')
+    const saved = await readConfig()
+    expect(saved.image.connections.at(-1).model).toBe('vendor/image-v2')
+    expect(saved.llm).toEqual(previous.llm)
+
+    for (const width of [850, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    }
+    await fetch.click()
+    const option = images.getByRole('option', { name: /Studio Image/ })
+    await expect(option).toBeInViewport()
+    await option.click()
+    expect(requests).toHaveLength(2)
+    expect(requests[0].api_key).toBe(key)
+    expect(requests[1]).not.toHaveProperty('api_key')
+    expect(requests[1].revision).toBe(saved.revision)
+    expect(trialRequests).toBe(0)
+  } finally {
+    await page.request.put(configUrl, { data: { image: previous.image } })
+  }
+})
+
+test('image connections keep keys private and pin project models until an explicit change', async ({ page }, testInfo) => {
+  test.setTimeout(90000)
+  const { request } = page
+  const configUrl = `${apiBaseUrl}/config`
+  const previous = await (await request.get(configUrl)).json()
+  const original = previous.image.default_connection_id
+  const key = 'local-only-playwright-image'
+  try {
+    // The isolated e2e_server disables all provider network requests.
+    await request.put(configUrl, { data: { llm: { provider: 'openai', model: 'openai/gpt-4o', api_key: 'local-llm' } } })
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.goto('/settings')
+    const form = page.getByRole('group', { name: '生图连接' })
+    await form.getByRole('button', { name: '新增连接' }).click()
+    for (const provider of ['agnes', 'openai', 'qwen', 'seedream', 'custom', 'gemini']) {
+      await form.getByLabel('生图服务商').selectOption(provider)
+      if (provider !== 'custom') await expect(form.getByLabel('模型名称')).not.toHaveValue('')
+    }
+    await form.getByLabel('连接名称').fill('工作室 Gemini')
+    await form.getByLabel('生图 API Key').fill(key)
+    await form.getByRole('button', { name: '保存生图配置' }).click()
+    await expect(form.getByRole('button', { name: '试生成一张' })).toBeEnabled()
+    await expect(form.getByLabel('生图 API Key')).toHaveValue('')
+    const saved = await (await request.get(configUrl)).json()
+    const other = saved.image.connections.find(item => item.name === '工作室 Gemini')
+    expect(saved.image.default_connection_id).toBe(original)
+    expect(other.has_api_key).toBe(true)
+    expect(JSON.stringify(saved)).not.toContain(key)
+    const captureForm = async path => {
+      await form.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await form.screenshot({ path: testInfo.outputPath(path) })
+    }
+    await page.getByRole('status').filter({ hasText: '生图配置已保存' }).getByLabel('关闭通知').click()
+    await captureForm('image-desktop.png')
+    await page.setViewportSize({ width: 390, height: 844 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    await page.getByRole('button', { name: '保存配置', exact: true }).click({ trial: true, timeout: 3000 })
+    await form.getByRole('button', { name: '保存生图配置' }).click({ trial: true, timeout: 3000 })
+    await page.setViewportSize({ width: 390, height: 1300 })
+    await captureForm('image-phone.png')
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    page.once('dialog', dialog => dialog.accept())
+    await form.getByRole('button', { name: '试生成一张' }).click()
+    await expect(form.getByRole('img', { name: /工作室 Gemini 试生成/ })).toBeVisible()
+    await page.goto('/manuscript')
+    await page.getByLabel('视频文稿', { exact: true }).fill('一艘白帆船正在穿过湖面。')
+    await page.getByLabel('生图连接').selectOption(other.id)
+    await page.getByRole('button', { name: '生成预案', exact: true }).click()
+    await expect(page).toHaveURL(/\/workspace\//)
+    const task = page.url().split('/workspace/')[1]
+    const readTask = async () => (await request.get(`${apiBaseUrl}/tasks/${task}/workspace`)).json()
+    await expect.poll(async () => (await readTask()).generation_options?.image_connection?.id).toBe(other.id)
+    await page.getByRole('tab', { name: '全片设置' }).click()
+    await expect(page.getByLabel('生图连接')).toHaveValue(other.id)
+    await page.getByLabel('生图连接').selectOption(original)
+    await page.getByRole('button', { name: '确认切换生图连接' }).click()
+    await expect.poll(async () => (await readTask()).generation_options.image_connection.id).toBe(original)
+    await page.reload()
+    await page.getByRole('tab', { name: '全片设置' }).click()
+    await expect(page.getByLabel('生图连接')).toHaveValue(original)
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(key)
+  } finally {
+    await request.put(configUrl, { data: { image: previous.image, llm: previous.llm } })
+  }
+})
+
 test('creates a real persisted batch and stops both projects at confirmation', async ({ page }) => {
   const marker = Date.now()
   const first = `全栈测试极光 ${marker}`

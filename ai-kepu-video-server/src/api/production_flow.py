@@ -29,11 +29,13 @@ def confirm(task_id, payload):
         raise HTTPException(409, '分镜提示词尚未就绪')
     if row.get('workflow_phase') == 'planning' or row.get('status') == 'pending':
         raise HTTPException(409, '预案仍在生成中')
-    if not r._workspace_health(row, segments)['assets_complete']:
-        ready = r._config_readiness(row.get('voice_type'), 'assets')
+    health = r._workspace_health(row, segments)
+    if not health['assets_complete']:
+        ready = r._asset_readiness(row, health)
         if ready['status'] == 'not_ready':
             raise HTTPException(409, {'code':'config_not_ready','message':'图片或配音配置不完整，预案已保留','items':ready['items']})
-        r._resolve_new_task_voice(row.get('voice_type'))
+        if health['missing_audio']:
+            r._resolve_new_task_voice(row.get('voice_type'))
     for previous in db.production_list(task_id=task_id):
         if previous['state'] == 'completed' and not r._preview_state(r.task_manager.get_task(task_id), segments)['valid']:
             db.production_update(previous['flow_id'], state='failed', error='视频结果缺失或已过期，请重试')

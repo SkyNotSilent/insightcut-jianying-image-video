@@ -12,10 +12,10 @@ import requests
 
 from src.text.provider_catalog import (
     TEXT_MODES,
-    canonical_model_id,
     get_provider,
     get_model_mode,
     list_provider_models,
+    should_pass_base_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,17 @@ _NON_TEXT_MODES = {
     "embedding",
     "image",
     "image_generation",
+    "image-generation",
+    "imagegeneration",
+    "ig",
+    "vg",
+    "videogeneration",
+    "video",
+    "video_generation",
+    "video-generation",
+    "audio_generation",
+    "text-to-image",
+    "text-to-video",
     "moderation",
     "rerank",
     "search",
@@ -82,8 +93,8 @@ _NON_TEXT_MODES = {
 _NON_TEXT_MODEL_ID = re.compile(
     r"(?:^|[-_.:/])(?:"
     r"asr|audio|dall-?e|embed(?:ding|dings)?|flux|image|imagen|moderation|"
-    r"rerank|speech|stt|transcri(?:be|ption)|tts|voice[-_]?clone|"
-    r"voice[-_]?design"
+    r"realtime|rerank|seedream|sora|speech|stt|transcri(?:be|ption)|tts|whisper|voice[-_]?clone|"
+    r"voice[-_]?design|veo|seedance|nano[-_]?banana"
     r")(?:$|[-_.:/])",
     re.IGNORECASE,
 )
@@ -163,10 +174,8 @@ def _models_url(base_url: str, adapter: str):
             models_path = path
         elif path.endswith("/v1"):
             models_path = f"{path}/models"
-        elif not path:
-            models_path = "/v1/models"
         else:
-            models_path = f"{path}/models"
+            models_path = f"{path}/v1/models"
     else:
         models_path = path if path.endswith("/models") else (
             f"{path}/models" if path else "/models"
@@ -195,7 +204,7 @@ def _declared_model_modes(item: Any) -> set[str]:
 
     modes = {
         str(item.get(field) or "").strip().lower()
-        for field in ("mode", "model_type", "type")
+        for field in ("mode", "model_type", "type", "domain")
     }
     capabilities = item.get("capabilities")
     if isinstance(capabilities, Mapping):
@@ -217,6 +226,24 @@ def _is_text_account_model(
     item: Any,
     canonical_provider: str,
 ) -> bool:
+    if isinstance(item, Mapping):
+        if item.get("enabled") is False or str(item.get("status", "")).lower() in {
+            "disabled", "retired", "offline", "unavailable", "deleted", "stopped",
+        }:
+            return False
+        for metadata in (item, item.get("architecture"), item.get("modalities"),
+                         item.get("inference_metadata"), item.get("capabilities")):
+            if not isinstance(metadata, Mapping):
+                continue
+            output = (metadata.get("output_modalities") or metadata.get("outputModalities")
+                      or metadata.get("response_modality"))
+            modality = metadata.get("modality")
+            if not output and isinstance(modality, str) and "->" in modality:
+                output = modality.split("->", 1)[1].split("+")
+            if isinstance(output, str):
+                output = [output]
+            if isinstance(output, list) and output:
+                return any(str(mode).strip().lower() == "text" for mode in output)
     declared_modes = _declared_model_modes(item)
     if declared_modes & _TEXT_MODEL_MODES:
         return True
@@ -229,7 +256,9 @@ def _is_text_account_model(
     return _NON_TEXT_MODEL_ID.search(raw_id) is None
 
 
-def _account_models(payload: Any, adapter: str, canonical_provider: str) -> list[dict]:
+def _account_models(
+    payload: Any, adapter: str, canonical_provider: str, api_key: str, *, keep_namespace: bool
+) -> list[dict]:
     if isinstance(payload, Mapping):
         raw_items = payload.get("models") if adapter == "ollama" else payload.get("data")
     elif isinstance(payload, list):
@@ -261,17 +290,24 @@ def _account_models(payload: Any, adapter: str, canonical_provider: str) -> list
         else:
             continue
 
-        raw_id = str(raw_id or "").strip()
-        if not raw_id:
+        if not isinstance(raw_id, str):
             continue
+        raw_id = raw_id.strip()
+        if not raw_id or (api_key and api_key in raw_id):
+            continue
+        if not isinstance(label, str) or (api_key and api_key in label):
+            label = raw_id
         if not _is_text_account_model(raw_id, item, canonical_provider):
             continue
-        model_id = canonical_model_id(canonical_provider, raw_id)
+        # A gateway may name a model "vendor/model". Keep the entire name
+        # behind the chosen adapter so it cannot re-route the credentials.
+        prefix = f"{canonical_provider}/"
+        model_id = raw_id if not keep_namespace and raw_id.startswith(prefix) else f"{prefix}{raw_id}"
         models.setdefault(
             model_id,
             {
                 "id": model_id,
-                "label": str(label or raw_id),
+                "label": label.strip() or raw_id,
                 "sources": ["account"],
             },
         )
@@ -331,16 +367,31 @@ def _refresh_provider_models_internal(
         adapter, failure = _adapter_for(provider_id, provider, draft)
         if failure:
             return None, failure
-        base_url = (
-            draft.get("base_url")
-            or draft.get("api_url")
-            or provider.get("default_base_url")
-        )
+        # Clearing a selected site must not redirect its credentials to a
+        # legacy default (e.g. MiMo metered billing vs. Token Plan).
+        if provider.get("endpoint_options"):
+            base_url = draft.get(
+                "base_url", draft.get("api_url", provider.get("default_base_url"))
+            )
+        else:
+            base_url = (
+                draft.get("base_url")
+                or draft.get("api_url")
+                or provider.get("default_base_url")
+            )
         api_key = str(
             draft.get("api_key") or draft.get("token") or ""
         ).strip()
         if adapter in {"openai", "anthropic"} and not api_key:
             return None, _failure("credentials", "请先填写 API Key", 400)
+        if (
+            provider.get("endpoint_options")
+            and base_url
+            and not should_pass_base_url(provider_id, base_url)
+        ):
+            return None, _failure(
+                "invalid_response", "请先选择官方站点，其他地址请使用自定义兼容接口", 400
+            )
 
         models_url, failure = _models_url(str(base_url or ""), adapter)
         if failure:
@@ -357,7 +408,9 @@ def _refresh_provider_models_internal(
             headers["Authorization"] = f"Bearer {api_key}"
 
         try:
-            response = request_get(models_url, headers=headers, timeout=20)
+            response = request_get(
+                models_url, headers=headers, timeout=20, allow_redirects=False
+            )
         except requests.RequestException:
             return None, _failure(
                 "network",
@@ -379,7 +432,7 @@ def _refresh_provider_models_internal(
         if (
             not isinstance(status_code, int)
             or status_code < 200
-            or status_code >= 400
+            or status_code >= 300
         ):
             return None, _failure(
                 "invalid_response", "模型列表服务返回了无效状态", 502
@@ -403,7 +456,8 @@ def _refresh_provider_models_internal(
             else provider.get("litellm_provider")
         )
         account_models = _account_models(
-            response_payload, adapter, str(canonical_provider or provider_id)
+            response_payload, adapter, str(canonical_provider or provider_id), api_key,
+            keep_namespace=provider_id == "custom",
         )
         if not account_models:
             return None, _failure(

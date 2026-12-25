@@ -59,3 +59,18 @@ test('video Range and HEAD requests remain available', async ({ request }) => {
   expect(range.status()).toBe(206)
   expect((await range.body()).length).toBe(1024)
 })
+
+test('model connections are discoverable from the homepage and guide', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText(/支持多渠道生图/)).toBeVisible()
+  await expect(page.getByText(/填好地址和 API Key/)).toContainText('拉取模型')
+  await page.getByRole('link', { name: '安装与快速开始' }).click()
+  await expect(page.getByRole('heading', { name: '生文连接', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '生图连接', exact: true })).toBeVisible()
+  await expect(page.getByText(/试生成一张.*可能产生费用/)).toBeVisible()
+  for (const name of ['生文设置示例，选择服务商和模型', '生图设置示例，查询渠道模型列表']) {
+    const screenshot = page.getByRole('img', { name, exact: true })
+    await expect(screenshot).toBeVisible()
+    await expect.poll(() => screenshot.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true)
+  }
+})
